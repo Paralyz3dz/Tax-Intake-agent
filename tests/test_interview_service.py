@@ -4,7 +4,7 @@ import sqlite3
 
 import pytest
 
-from src.app.interviews import InterviewClosed, InterviewNotFound, InterviewService, list_playbooks
+from src.app.interviews import InterviewClosed, InterviewNotFound, InterviewService, list_playbooks, review_stats
 from src.db.interview_store import InterviewStore
 from src.llm.interview_qa import ANSWER, CLASSIFY, NO_EVIDENCE, REVIEW, respond_to_question
 from src.llm.normalize import make_normalizer
@@ -363,3 +363,17 @@ def test_service_undo_shows_the_question_again():
     assert "filing_status" not in svc.get(iid)["state"]["facts"]
     with pytest.raises(InterviewClosed):
         svc.undo(iid)
+
+
+def test_review_stats_counts_who_read_each_answer():
+    """review_stats(): answers counted by reader; tax_qa ignored; client time from start to submit."""
+    history = [
+        {"question_id": "q1", "answer_text": "single", "parsed_by": "rules"},
+        {"question_id": "q2", "answer_text": "about 3000 from tutoring", "parsed_by": "model"},
+        {"question_id": "q3", "answer_text": "not sure", "parsed_by": "unsure"},
+        {"tax_qa": True, "question": "Is tutoring income taxable?"},
+        {"submitted": True, "note": "", "at": "2026-12-01T10:04:00+00:00"},
+    ]
+    assert review_stats(history, "2026-12-01T10:00:00+00:00") == {
+        "answers": 3, "by_rules": 1, "by_model": 1, "unsure": 1, "client_minutes": 4,
+    }

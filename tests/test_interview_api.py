@@ -60,9 +60,11 @@ class InterviewApiTests(unittest.TestCase):
         self.assertEqual(self.client.get(queue, params={"status": "in_progress"}).json()["interviews"], [])
         detail = self.client.get(review).json()
         self.assertEqual(detail["summary"]["status"], "waiting_for_preparer")
-        self.assertEqual([entry for entry in detail["history"] if entry.get("submitted")], [
-            {"submitted": True, "note": "Check the income amount."},
-        ])
+        submissions = [entry for entry in detail["history"] if entry.get("submitted")]
+        self.assertEqual(len(submissions), 1)
+        self.assertEqual(submissions[0]["note"], "Check the income amount.")
+        self.assertIn("at", submissions[0])
+        self.assertIsNotNone(detail["stats"]["client_minutes"])
         self.assertEqual(self.client.post(path + "/decision", json={"approve": True}).status_code, 404)
         decision = self.client.post(review + "/decision", json={"approve": True})
         self.assertEqual(decision.json()["state"]["status"], "approved")
