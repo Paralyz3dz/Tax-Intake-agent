@@ -90,6 +90,22 @@ def snapshot(state: State) -> dict:
     }
 
 
+def review_stats(history: list[dict], created_at: str) -> dict:
+    """At-a-glance numbers for the preparer: who read each answer, and how long the client took."""
+    answers = [entry for entry in history if "answer_text" in entry]
+    by = {"rules": 0, "model": 0, "unsure": 0}
+    for entry in answers:
+        if entry.get("parsed_by") in by:
+            by[entry["parsed_by"]] += 1
+    submitted = next((entry for entry in reversed(history) if entry.get("submitted")), None)
+    client_minutes = None
+    if submitted and submitted.get("at"):
+        elapsed = datetime.fromisoformat(submitted["at"]) - datetime.fromisoformat(created_at)
+        client_minutes = max(1, round(elapsed.total_seconds() / 60))
+    return {"answers": len(answers), "by_rules": by["rules"], "by_model": by["model"],
+            "unsure": by["unsure"], "client_minutes": client_minutes}
+
+
 def _no_search(query: str) -> dict:
     return {"matches": []}
 
@@ -450,7 +466,8 @@ class InterviewService:
             if interview.output.get("type") != "summary":
                 raise InterviewClosed("Finish the interview before submitting it for review.")
             state.status = "waiting_for_preparer"
-            state.history.append({"submitted": True, "note": note})
+            state.history.append({"submitted": True, "note": note,
+                                  "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
             interview.output = interview.output | {"status": state.status}
             self._save(owner, interview)
             return {"state": snapshot(state)}
@@ -519,6 +536,7 @@ class InterviewService:
             "summary": output if output.get("type") == "summary" else None,
             "labels": {q["fact"]: q["question"] for q in questions},
             "question_prompts": {q["id"]: q["question"] for q in questions},
+            "stats": review_stats(result["history"], found["created_at"]),
         }
 
     def summary_export(self, interview_id: str, *, owner: str) -> dict:
