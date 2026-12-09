@@ -14,9 +14,13 @@ then, in another terminal:
 
 Each simulated client has its own cookies (so its own interviews) and does:
     sign in (public mode only) -> start ca_w2_side_gig -> 3 free-text answers -> submit
-The three answers are free text, so each one goes through the note reader (the fake one sleeps).
+The three answers are free text, so each one goes through the note reader (the fake one sleeps). When
+an answer falls back (the server asks for the exact value), the client sends the exact value, as a
+person would, so every interview can still be submitted; that adds one request.
 
-Reported per run: requests, errors (non-2xx or a failed connection) and error rate, throughput
+Reported per run: requests, errors (non-2xx or a failed connection) and error rate, fallbacks (answers
+that came back 200 asking for the exact value because the note reader was skipped, e.g. every model
+slot stayed busy past LLM_QUEUE_TIMEOUT_SECONDS), throughput
 (successful requests per second of wall time), and p50 / p95 / p99 latency of the answer requests
 and of all requests. Uses only httpx (already a dependency) and asyncio.
 """
@@ -31,7 +35,9 @@ import time
 
 import httpx
 
-ANSWERS = ["I'm not married and live by myself", "yes, I tutor on weekends", "around a thousand dollars"]
+# (free text the note reader must read, the exact value a client types when asked to enter it directly)
+ANSWERS = [("I'm not married and live by myself", "single"), ("yes, I tutor on weekends", "yes"),
+           ("around a thousand dollars", "1000")]
 
 
 @dataclass
@@ -39,6 +45,7 @@ class Result:
     latencies: dict[str, list[float]] = field(default_factory=lambda: {"start": [], "answer": [], "submit": []})
     requests: int = 0
     errors: int = 0
+    fallbacks: int = 0
     finished: int = 0
 
 
@@ -59,22 +66,35 @@ async def timed(result: Result, kind: str, call) -> httpx.Response | None:
 
 async def one_client(base: str, result: Result, invite_code: str | None, timeout: float) -> None:
     async with httpx.AsyncClient(base_url=base, timeout=timeout) as http:
-        if invite_code:
-            await http.post("/api/v1/login", json={"invite_code": invite_code})
-        else:
-            await http.get("/interview")  # sets the browser cookie that owns the interview
+        try:
+            if invite_code:
+                await http.post("/api/v1/login", json={"invite_code": invite_code})
+            else:
+                await http.get("/interview")  # sets the browser cookie that owns the interview
+        except httpx.HTTPError:
+            result.requests += 1
+            result.errors += 1
+            return
         started = await timed(result, "start", http.post("/api/v1/interviews", json={"scenario": "ca_w2_side_gig"}))
         if started is None:
             return
         iid = started.json()["state"]["interview_id"]
         output = started.json()["output"]
-        for text in ANSWERS:
+        for text, exact in ANSWERS:
             if output.get("type") == "summary":
                 break
             answered = await timed(result, "answer", http.post(f"/api/v1/interviews/{iid}/answer", json={"answer": text}))
             if answered is None:
                 return
             output = answered.json()["output"]
+            if output.get("type") == "error":
+                # 200, but the note reader was skipped (e.g. no free model slot): like a client, type the exact value
+                result.fallbacks += 1
+                answered = await timed(result, "answer",
+                                       http.post(f"/api/v1/interviews/{iid}/answer", json={"answer": exact}))
+                if answered is None:
+                    return
+                output = answered.json()["output"]
         if await timed(result, "submit", http.post(f"/api/v1/interviews/{iid}/submit", json={"note": ""})):
             result.finished += 1
 
@@ -95,6 +115,7 @@ async def run(base: str, users: int, invite_code: str | None, timeout: float) ->
     answers = result.latencies["answer"]
     return {
         "users": users, "finished": result.finished, "requests": result.requests, "errors": result.errors,
+        "fallbacks": result.fallbacks,
         "error_rate": result.errors / result.requests if result.requests else 0.0,
         "wall_s": wall, "throughput_rps": (result.requests - result.errors) / wall if wall else 0.0,
         "answer_p50_s": percentile(answers, .50), "answer_p95_s": percentile(answers, .95),
@@ -104,9 +125,10 @@ async def run(base: str, users: int, invite_code: str | None, timeout: float) ->
 
 
 def print_table(rows: list[dict]) -> None:
-    header = ["users", "done", "requests", "errors", "rps", "answer p50/p95/p99 s", "all p50/p95/p99 s", "wall s"]
+    header = ["users", "done", "requests", "errors", "fallbacks", "rps", "answer p50/p95/p99 s", "all p50/p95/p99 s", "wall s"]
     lines = [header] + [[
         str(r["users"]), str(r["finished"]), str(r["requests"]), f"{r['errors']} ({r['error_rate']:.0%})",
+        str(r["fallbacks"]),
         f"{r['throughput_rps']:.2f}",
         f"{r['answer_p50_s']:.1f} / {r['answer_p95_s']:.1f} / {r['answer_p99_s']:.1f}",
         f"{r['all_p50_s']:.1f} / {r['all_p95_s']:.1f} / {r['all_p99_s']:.1f}", f"{r['wall_s']:.1f}",
@@ -126,6 +148,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout", type=float, default=300, help="seconds per request before it counts as an error")
     parser.add_argument("--json", help="also write the results to this file")
     args = parser.parse_args(argv)
+    try:
+        health = httpx.get(args.url.rstrip("/") + "/healthz", timeout=5).json()
+    except (httpx.HTTPError, ValueError):
+        print(f"No server answers at {args.url}. Start it first (see the top of this file), in its own terminal,")
+        print("with the TAX_AGENT_* / LLM_* variables set in that same terminal.")
+        return 1
+    print(f"server: mode={health.get('mode')}, note reader on={health.get('llm')}")
     rows = [asyncio.run(run(args.url.rstrip("/"), users, args.invite_code, args.timeout)) for users in args.users]
     print_table(rows)
     if args.json:
