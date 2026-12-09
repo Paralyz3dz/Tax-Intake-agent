@@ -257,6 +257,7 @@ older pages and scripts keep working; new code should use `/api/v1`.
 | GET | `/api/v1/preparer/interviews/{id}` | | snapshot, history, source, summary, question labels |
 | GET | `/api/v1/preparer/interviews/{id}/summary.pdf` | | full PDF review of the selected web or MCP interview, including in-progress interviews |
 | POST | `/api/v1/preparer/interviews/{id}/decision` | `{"approve": true, "note": ""}` | preparer decision on any interview |
+| GET | `/api/v1/preparer/interviews/{id}/export.json` | | the interview as structured JSON (format: `docs/export.schema.json`); no uploaded file contents or Form 8843 details |
 
 Tests (no OpenAI, Ollama or PostgreSQL needed):
 

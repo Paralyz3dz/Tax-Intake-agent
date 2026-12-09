@@ -128,7 +128,8 @@ def test_full_interview_then_preparer_approves():
     assert svc.decide(iid, approve=True, note="ok")["state"]["status"] == "approved"
     with pytest.raises(InterviewClosed):
         svc.decide(iid, approve=False)
-    assert svc.get(iid)["history"][-1] == {"decision": "approved", "note": "ok"}
+    decision = svc.get(iid)["history"][-1]
+    assert decision.pop("at") and decision == {"decision": "approved", "note": "ok"}
 
 
 def test_unknown_ids_and_scenarios():
@@ -265,7 +266,8 @@ def test_saved_interview_resumes_after_service_restart(tmp_path):
     assert first.list(owner)[0]["interview_id"] == iid
     assert final["output"]["type"] == "summary"
     assert final["output"]["status"] == "approved"
-    assert final["history"][-1] == {"decision": "approved", "note": "Reviewed"}
+    decision = final["history"][-1]
+    assert decision.pop("at") and decision == {"decision": "approved", "note": "Reviewed"}
 
 
 def test_saved_attachments_can_be_kept_or_removed_after_restart(tmp_path, monkeypatch):

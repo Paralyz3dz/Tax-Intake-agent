@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Paralyz3dz/Tax-Intake-agent/docs/export.schema.json",
+  "title": "Tax intake interview export",
+  "description": "GET /api/v1/preparer/interviews/{id}/export.json. Holds only what the interview record holds: no uploaded file contents and no Form 8843 personal details (neither is stored).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "interview_id", "scenario", "status", "channel", "created_at", "submitted_at",
+               "facts", "flags", "missing_docs", "needs_follow_up", "references", "decisions", "stats"],
+  "properties": {
+    "schema_version": {"const": "1.0"},
+    "interview_id": {"type": "string"},
+    "scenario": {"type": "string", "description": "Playbook id, e.g. intake or student_8843."},
+    "status": {"enum": ["in_progress", "waiting_for_preparer", "approved", "returned"]},
+    "channel": {"enum": ["web", "mcp"], "description": "web = the interview page; mcp = the client's own AI assistant."},
+    "created_at": {"type": "string", "format": "date-time", "description": "UTC, ISO 8601."},
+    "submitted_at": {"type": ["string", "null"], "format": "date-time",
+                     "description": "Last submission for review (UTC); null if never submitted or submitted before this field existed."},
+    "facts": {
+      "type": "array",
+      "description": "Every answered fact. Facts the client was not sure about are in needs_follow_up instead.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["fact", "label", "value", "question_id", "parsed_by"],
+        "properties": {
+          "fact": {"type": "string"},
+          "label": {"type": "string", "description": "The question that asked for this fact."},
+          "value": {"type": ["string", "number", "boolean", "array"]},
+          "question_id": {"type": ["string", "null"]},
+          "parsed_by": {"enum": ["rules", "model", "document", null],
+                        "description": "Who read the answer: deterministic rules, the model, or an uploaded document."}
+        }
+      }
+    },
+    "flags": {
+      "type": "array",
+      "description": "Escalation rules that fired: the preparer must look at these.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["reason", "rule"],
+        "properties": {
+          "reason": {"type": "string"},
+          "rule": {"type": "string", "description": "Escalation rule id in the playbook."},
+          "module": {"type": "string", "description": "Intake module the rule belongs to, when it has one."},
+          "source": {"type": "string", "description": "Official source of the rule, when the playbook records one."}
+        }
+      }
+    },
+    "missing_docs": {"type": "array", "items": {"type": "string"}},
+    "needs_follow_up": {
+      "type": "array",
+      "description": "Questions the client answered 'not sure'.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["fact", "label"],
+        "properties": {"fact": {"type": "string"}, "label": {"type": "string"}}
+      }
+    },
+    "references": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["retrieved", "to_verify", "not_in_kb"],
+      "properties": {
+        "retrieved": {"type": "array", "items": {"type": "string"}, "description": "Citations of passages retrieved for answered questions."},
+        "to_verify": {"type": "array", "items": {"type": "string"}, "description": "References the questions cite."},
+        "not_in_kb": {"type": "array", "items": {"type": "string"}, "description": "Cited references retrieval never returned (possible knowledge-base gaps)."}
+      }
+    },
+    "decisions": {
+      "type": "array",
+      "description": "Every preparer decision, oldest first. Fields that were not recorded are left out.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["decision"],
+        "properties": {
+          "decision": {"enum": ["approved", "returned"]},
+          "note": {"type": "string"},
+          "by": {"type": "string", "description": "Preparer account name (public mode)."},
+          "at": {"type": "string", "format": "date-time"}
+        }
+      }
+    },
+    "stats": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["answers", "by_rules", "by_model", "unsure", "client_minutes"],
+      "properties": {
+        "answers": {"type": "integer", "minimum": 0},
+        "by_rules": {"type": "integer", "minimum": 0},
+        "by_model": {"type": "integer", "minimum": 0},
+        "unsure": {"type": "integer", "minimum": 0},
+        "client_minutes": {"type": ["integer", "null"], "minimum": 1}
+      }
+    }
+  }
+}

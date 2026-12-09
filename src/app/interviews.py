@@ -106,6 +106,56 @@ def review_stats(history: list[dict], created_at: str) -> dict:
             "unsure": by["unsure"], "client_minutes": client_minutes}
 
 
+EXPORT_SCHEMA_VERSION = "1.0"
+
+
+def build_export(state: State, record: dict) -> dict:
+    """The interview as structured JSON for other tools (docs/export.schema.json).
+
+    Only what the interview record holds: no uploaded file contents and no Form 8843 details (never stored).
+    """
+    definition, questions = load_scenario(state.scenario)
+    by_fact = {q["fact"]: q for q in questions}
+    rules = {rule["id"]: rule for rule in definition["escalation_rules"]}
+    parsed_by = {}
+    for entry in state.history:
+        for fact in entry.get("facts", {}):
+            parsed_by[fact] = entry.get("parsed_by")
+    facts = []
+    for fact, value in state.facts.items():
+        if value is None:
+            continue
+        question = by_fact.get(fact, {})
+        facts.append({"fact": fact, "label": question.get("question", fact), "value": value,
+                      "question_id": question.get("id"), "parsed_by": parsed_by.get(fact)})
+    flags = []
+    for flag in state.flags:
+        rule = rules.get(flag["rule"], {})
+        flags.append({"reason": flag["reason"], "rule": flag["rule"]}
+                     | {key: rule[key] for key in ("module", "source") if rule.get(key)})
+    summary = summarize(state)
+    submitted = next((entry for entry in reversed(state.history) if entry.get("submitted")), {})
+    return {
+        "schema_version": EXPORT_SCHEMA_VERSION,
+        "interview_id": state.interview_id,
+        "scenario": state.scenario,
+        "status": state.status,
+        "channel": "mcp" if record["owner"] == MCP_OWNER else "web",
+        "created_at": record["created_at"],
+        "submitted_at": submitted.get("at"),
+        "facts": facts,
+        "flags": flags,
+        "missing_docs": list(state.missing_docs),
+        "needs_follow_up": [{"fact": fact, "label": by_fact[fact]["question"] if fact in by_fact else fact}
+                            for fact in state.unsure],
+        "references": {"retrieved": summary["citations_retrieved"], "to_verify": summary["references_to_verify"],
+                       "not_in_kb": summary["references_not_in_kb"]},
+        "decisions": [{key: entry[key] for key in ("decision", "note", "by", "at") if key in entry}
+                      for entry in state.history if "decision" in entry],
+        "stats": review_stats(state.history, record["created_at"]),
+    }
+
+
 def _no_search(query: str) -> dict:
     return {"matches": []}
 
@@ -474,7 +524,7 @@ class InterviewService:
 
     def decide(self, interview_id: str, approve: bool, note: str = "", *, owner: str = "",
                reviewer: str = "") -> dict:
-        """Only while waiting_for_preparer (else InterviewClosed). Appends {"decision", "note"} to history,
+        """Only while waiting_for_preparer (else InterviewClosed). Appends {"decision", "note", "at"} to history,
         plus "by" when a preparer is signed in.
         """
         with self._lock:
@@ -483,7 +533,8 @@ class InterviewService:
             if state.status != "waiting_for_preparer":
                 raise InterviewClosed(f"Interview is {state.status}, not waiting for the preparer")
             state.status = "approved" if approve else "returned"
-            state.history.append({"decision": state.status, "note": note} | ({"by": reviewer} if reviewer else {}))
+            state.history.append({"decision": state.status, "note": note} | ({"by": reviewer} if reviewer else {})
+                                 | {"at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
             interview.output = interview.output | {"status": state.status}
             self._save(owner, interview)
             return {"state": snapshot(state)}
@@ -538,6 +589,15 @@ class InterviewService:
             "question_prompts": {q["id"]: q["question"] for q in questions},
             "stats": review_stats(result["history"], found["created_at"]),
         }
+
+    def preparer_export(self, interview_id: str) -> dict:
+        """build_export() for an interview of any owner."""
+        with self._lock:
+            found = self._store.find(interview_id)
+            if found is None:
+                raise InterviewNotFound(interview_id)
+            interview = self._get(interview_id, found["owner"])
+        return build_export(interview.state, found)
 
     def summary_export(self, interview_id: str, *, owner: str) -> dict:
         with self._lock:

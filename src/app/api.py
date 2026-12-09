@@ -613,6 +613,32 @@ def preparer_get(interview_id: str, request: Request):
     return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
 
+EXPORT_EXAMPLE = _json_example({
+    "schema_version": "1.0", "interview_id": "594ba41a-ba28-4594-9dea-baba638ee0e5",
+    "scenario": "ca_w2_side_gig", "status": "waiting_for_preparer", "channel": "web",
+    "created_at": "2026-12-01T10:00:00.000000+00:00", "submitted_at": "2026-12-01T10:04:00+00:00",
+    "facts": [{"fact": "filing_status", "label": "Were you married at the end of last year, ...?",
+               "value": "single", "question_id": "q_filing_status", "parsed_by": "rules"}],
+    "flags": [], "missing_docs": ["Form 1099-NEC"],
+    "needs_follow_up": [], "references": {"retrieved": [], "to_verify": ["IRS Pub 17"], "not_in_kb": []},
+    "decisions": [],
+    "stats": {"answers": 8, "by_rules": 6, "by_model": 1, "unsure": 1, "client_minutes": 4},
+})
+
+
+@router.get("/preparer/interviews/{interview_id}/export.json", tags=["Preparer"],
+            summary="Export an interview as structured JSON", responses=EXPORT_EXAMPLE)
+def preparer_export(interview_id: str, request: Request):
+    """Format: docs/export.schema.json. No uploaded file contents or Form 8843 details (never stored)."""
+    try:
+        result = request.app.state.interviews.preparer_export(interview_id)
+    except InterviewNotFound:
+        raise HTTPException(404, "Interview not found.") from None
+    short_id = re.sub(r"[^a-zA-Z0-9]", "", interview_id)[:8]
+    return JSONResponse(result, headers={
+        "Cache-Control": "no-store", "Content-Disposition": f'attachment; filename="interview-{short_id}.json"'})
+
+
 @router.post("/preparer/interviews/{interview_id}/decision",
              tags=["Preparer"], summary="Approve or return an interview")
 def preparer_decide(interview_id: str, payload: DecisionRequest, request: Request):

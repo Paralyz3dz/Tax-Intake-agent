@@ -24,7 +24,7 @@ class State:
         missing_docs  documents the client still has to bring, no duplicates
         history       one record per accepted answer:
                       {"question_id", "answer_text", "facts", "parsed_by": "rules" | "model"},
-                      plus preparer decisions {"decision", "note"}
+                      plus preparer decisions {"decision", "note", "at"}
         evidence      question id -> {"citations": [retrieved citation strings],
                                       "references": [{"reference", "retrieved"}]}
         priority      section ids asked first: the assistant's choice, plus modules whose keywords

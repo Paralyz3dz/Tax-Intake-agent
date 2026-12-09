@@ -249,7 +249,8 @@ def test_preparer_decision_records_who_decided(site):
     service = app.state.interviews
     assert service.preparer_get(iid)["state"]["status"] == "approved"
     owner = service._store.find(iid)["owner"]
-    assert service._get(iid, owner).state.history[-1] == {"decision": "approved", "note": "", "by": "alice"}
+    decision = service._get(iid, owner).state.history[-1]
+    assert decision.pop("at") and decision == {"decision": "approved", "note": "", "by": "alice"}
 
 
 def test_api_reference_is_hidden_from_everyone_but_preparers(site):
@@ -272,6 +273,18 @@ def test_v1_paths_get_the_same_sign_in_rules(site):
     site.post("/api/v1/login", json={"invite_code": "demo-1"})
     assert site.post("/api/v1/interviews", json={"scenario": "ca_w2_side_gig"}).status_code == 200
     assert site.get("/api/v1/preparer/interviews").status_code == 403
+
+
+def test_only_preparers_can_export_an_interview(site):
+    """export.json: 401 signed out, 403 for a client (even the interview's own), 200 for a preparer."""
+    site.post("/api/v1/login", json={"invite_code": "demo-1"})
+    iid = site.post("/api/v1/interviews", json={"scenario": "ca_w2_side_gig"}).json()["state"]["interview_id"]
+    path = f"/api/v1/preparer/interviews/{iid}/export.json"
+    assert site.get(path).status_code == 403
+    site.post("/api/v1/logout")
+    assert site.get(path).status_code == 401
+    site.post("/api/v1/login", json={"username": "alice", "password": PASSWORD})
+    assert site.get(path).json()["interview_id"] == iid
 
 
 def test_repeated_failed_sign_ins_are_blocked(site):

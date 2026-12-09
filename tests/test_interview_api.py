@@ -1,5 +1,7 @@
 """HTTP layer for the guided interview. Needs fastapi (run in the project venv)."""
 from io import BytesIO
+import json
+from pathlib import Path
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -44,6 +46,47 @@ class InterviewApiTests(unittest.TestCase):
         self.client.post(f"/api/interviews/{iid}/answer", json={"answer": "single"})
         self.assertEqual(self.client.get(f"/api/v1/interviews/{iid}").json()["state"]["facts"],
                          {"filing_status": "single"})
+
+    def test_export_json_matches_the_review(self):
+        """Rules, model and 'not sure' answers, then submit: the export agrees with the review's stats."""
+        app.state.interviews.normalizer = lambda fact, question, note: "12000"
+        iid = self.client.post("/api/v1/interviews", json={"scenario": "ca_w2_side_gig"}).json()["state"]["interview_id"]
+        for text in ["not sure", "yes", "about twelve thousand from tutoring"]:
+            out = self.client.post(f"/api/v1/interviews/{iid}/answer", json={"answer": text}).json()["output"]
+        self.assertEqual(out["type"], "summary")
+        self.client.post(f"/api/v1/interviews/{iid}/submit", json={"note": "Fictional test case."})
+        self.client.post(f"/api/v1/preparer/interviews/{iid}/decision", json={"approve": False, "note": "Add 1099"})
+
+        response = self.client.get(f"/api/v1/preparer/interviews/{iid}/export.json")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("attachment", response.headers["content-disposition"])
+        exported = response.json()
+        self.assertEqual(exported["schema_version"], "1.0")
+        self.assertEqual((exported["interview_id"], exported["scenario"], exported["channel"], exported["status"]),
+                         (iid, "ca_w2_side_gig", "web", "returned"))
+        self.assertIsNotNone(exported["submitted_at"])
+        facts = {fact["fact"]: fact for fact in exported["facts"]}
+        self.assertEqual(facts["side_income"]["value"], 12000)
+        self.assertEqual(facts["side_income"]["parsed_by"], "model")
+        self.assertEqual(facts["has_side_income"]["question_id"], "q_has_side_income")
+        self.assertEqual([item["fact"] for item in exported["needs_follow_up"]], ["filing_status"])
+        self.assertEqual(exported["decisions"][0]["decision"], "returned")
+        self.assertEqual(exported["decisions"][0]["note"], "Add 1099")
+        self.assertIn("at", exported["decisions"][0])
+
+        review = self.client.get(f"/api/v1/preparer/interviews/{iid}").json()
+        self.assertEqual(exported["stats"], review["stats"])
+        parsed = [fact["parsed_by"] for fact in exported["facts"]]
+        self.assertEqual((parsed.count("rules"), parsed.count("model"), len(exported["needs_follow_up"])),
+                         (exported["stats"]["by_rules"], exported["stats"]["by_model"], exported["stats"]["unsure"]))
+        self.assertEqual(self.client.get("/api/v1/preparer/interviews/missing/export.json").status_code, 404)
+
+        try:
+            import jsonschema
+        except ImportError:
+            return
+        schema = json.loads((Path(__file__).parents[1] / "docs" / "export.schema.json").read_text(encoding="utf-8"))
+        jsonschema.validate(exported, schema)
 
     def test_api_reference_lists_each_endpoint_once_under_v1(self):
         """Local mode serves /docs; the schema has only /api/v1 paths (the /api aliases are hidden)."""
