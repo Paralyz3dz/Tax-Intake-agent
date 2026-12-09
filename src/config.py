@@ -10,6 +10,9 @@ LLM provider (any OpenAI-compatible server: OpenAI, OpenRouter, DeepSeek, Azure,
     LLM_MODEL            falls back to OPENAI_MODEL, default gpt-4o-mini (chat agent)
     LLM_EXTRACT_MODEL    falls back to OPENAI_EXTRACT_MODEL, then LLM_MODEL (JSON calls)
     LLM_TEMPERATURE      falls back to OPENAI_TEMPERATURE, default 0.5 (chat agent only)
+    LLM_TIMEOUT_SECONDS  seconds per model call before it counts as failed (default 30); a failed
+                         call falls back to rules only, never an error page
+    See docs/llm-providers.md for OpenAI, Ollama and vLLM, and where the data goes.
 
 Web service
     TAX_AGENT_MODE                           local (default: no sign-in, for your own machine)
@@ -25,6 +28,14 @@ Web service
     TAX_AGENT_INTERVIEW_DATABASE_URL         PostgreSQL instead of SQLite
     TAX_AGENT_GUIDE_EVIDENCE                 prebuilt guide passages
                                              (default data/processed/guide_evidence.json)
+    LLM_MAX_CONCURRENCY                      model calls in flight at once, all interviews together (default 8)
+    LLM_QUEUE_TIMEOUT_SECONDS                seconds a call waits for a free slot before falling back to
+                                             rules only, like a spent budget (default 10)
+    TAX_AGENT_THREAD_POOL_SIZE               threads for request handlers (default 40)
+    TAX_AGENT_STAGING_DIR                    staged upload answers, shared by all workers
+                                             (default: "staged" next to the SQLite file, e.g. /data/staged)
+    TAX_AGENT_FAKE_LLM_DELAY                 load tests only: seconds a fake note reader sleeps instead
+                                             of calling a model (scripts/load_test.py); ignored in public mode
 """
 from __future__ import annotations
 
@@ -60,6 +71,24 @@ def _int(name: str, default: int) -> int:
     return value
 
 
+def _positive(name: str, default: int) -> int:
+    value = _int(name, default)
+    if value < 1:
+        raise ValueError(f"{name} must be at least 1 (got {value})")
+    return value
+
+
+def _seconds(name: str, default: float) -> float:
+    raw = _env(name)
+    try:
+        value = float(raw) if raw else default
+    except ValueError:
+        raise ValueError(f"{name} must be a number of seconds (got {raw!r})") from None
+    if value <= 0:
+        raise ValueError(f"{name} must be more than 0 (got {value})")
+    return value
+
+
 @dataclass(frozen=True)
 class LLMSettings:
     api_key: str
@@ -67,6 +96,14 @@ class LLMSettings:
     model: str
     extract_model: str
     temperature: float
+    timeout_seconds: float = 30.0
+
+    @property
+    def provider(self) -> str:
+        """"openai" for api.openai.com (no base URL), "custom" for any other server. Safe to show: no URL or key."""
+        if not self.base_url or self.base_url.rstrip("/").startswith("https://api.openai.com"):
+            return "openai"
+        return "custom"
 
     @property
     def configured(self) -> bool:
@@ -88,6 +125,7 @@ def llm_settings() -> LLMSettings:
         model=model,
         extract_model=_env("LLM_EXTRACT_MODEL", "OPENAI_EXTRACT_MODEL", default=model),
         temperature=float(_env("LLM_TEMPERATURE", "OPENAI_TEMPERATURE", default="0.5")),
+        timeout_seconds=_seconds("LLM_TIMEOUT_SECONDS", 30.0),
     )
 
 
@@ -105,6 +143,11 @@ class AppSettings:
     llm_calls_per_visitor: int = 200
     llm_calls_per_day: int = 2000
     retention_days: int = 0
+    fake_llm_delay: float = 0.0
+    llm_max_concurrency: int = 8
+    llm_queue_timeout: float = 10.0
+    thread_pool_size: int = 40
+    staging_dir: Path | None = None
 
 
 def _accounts(raw: str) -> dict[str, str]:
@@ -117,6 +160,14 @@ def _accounts(raw: str) -> dict[str, str]:
                              "(create a hash with: python -m src.app.auth hash)")
         accounts[name.strip()] = hashed.strip()
     return accounts
+
+
+def _staging_dir() -> Path:
+    explicit = _env("TAX_AGENT_STAGING_DIR")
+    if explicit:
+        return Path(explicit)
+    database = Path(_env("TAX_AGENT_INTERVIEW_DB_PATH", default=str(ROOT / "logs" / "interviews.sqlite3")))
+    return database.parent / "staged"
 
 
 def app_settings() -> AppSettings:
@@ -135,4 +186,9 @@ def app_settings() -> AppSettings:
         retrieval_enabled=_switch("TAX_AGENT_RETRIEVAL"),
         interview_db_path=Path(_env("TAX_AGENT_INTERVIEW_DB_PATH", default=str(ROOT / "logs" / "interviews.sqlite3"))),
         interview_database_url=_env("TAX_AGENT_INTERVIEW_DATABASE_URL") or None,
+        fake_llm_delay=_seconds("TAX_AGENT_FAKE_LLM_DELAY", 0.0) if _env("TAX_AGENT_FAKE_LLM_DELAY") else 0.0,
+        llm_max_concurrency=_positive("LLM_MAX_CONCURRENCY", 8),
+        llm_queue_timeout=_seconds("LLM_QUEUE_TIMEOUT_SECONDS", 10.0),
+        thread_pool_size=_positive("TAX_AGENT_THREAD_POOL_SIZE", 40),
+        staging_dir=_staging_dir(),
     )

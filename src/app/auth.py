@@ -161,6 +161,23 @@ class LoginAttempts:
             self._recent(key).append(self._clock())
 
 
+class SharedLoginAttempts(LoginAttempts):
+    """LoginAttempts kept in the database (src/db/shared_state.py), so every worker sees every failure."""
+
+    def __init__(self, shared, max_failures: int = 10, window: float = 15 * 60, clock=time.time):
+        self.max_failures = max_failures
+        self.window = window
+        self._clock = clock
+        self._shared = shared
+
+    def blocked(self, key: str) -> bool:
+        return self._shared.recent_failures(key, self._clock() - self.window) >= self.max_failures
+
+    def fail(self, key: str) -> None:
+        now = self._clock()
+        self._shared.add_failure(key, now, forget_before=now - self.window)
+
+
 def check_public_settings(settings: AppSettings) -> None:
     """Refuse to start a public site that anyone could administer."""
     if not settings.public:

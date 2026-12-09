@@ -217,7 +217,7 @@
   form.addEventListener('input', markStale);
 
   async function post(path, extra = {}) {
-    return fetch(`/api/interviews/${encodeURIComponent(interviewId)}/forms/8843/${path}`, {
+    return fetch(`/api/v1/interviews/${encodeURIComponent(interviewId)}/forms/8843/${path}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ details: details(), ...extra }),
     });

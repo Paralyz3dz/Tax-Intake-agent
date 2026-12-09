@@ -151,13 +151,15 @@ python -m uvicorn src.app.api:app --host 127.0.0.1 --port 8000
 There is no separate chat page: http://127.0.0.1:8000 opens the interview, where tax
 questions are answered in place. The chat agent remains available as an API.
 
-`POST /api/chat` accepts `{"message": "Your question", "session_id": null}` and
+`POST /api/v1/chat` accepts `{"message": "Your question", "session_id": null}` and
 returns `{"session_id": "...", "answer": "..."}`. Send the returned session ID
 with subsequent messages to preserve conversation context, including tool results.
 
-This local demo stores conversations in server memory. Use one worker; restarting
-the server clears all sessions. Refreshing the page starts a new conversation.
-An expired session returns HTTP 404; start a new session (`session_id: null`).
+Conversations are saved in the interview database (table `chat_sessions`), so they survive a
+restart and every worker process sees them. A session unused for 24 hours is deleted.
+An expired session returns HTTP 404; start a new session (`session_id: null`). If two messages to
+one session are answered at the same moment by different workers, the later one is answered again on
+the updated conversation, or gets HTTP 409 if that also collides.
 
 Run the API tests without calling OpenAI, Ollama, or PostgreSQL:
 
@@ -187,7 +189,9 @@ scanned pages as PNG or JPG images, or add a selectable text layer to the PDF.
 This prototype is intended for fictional or redacted documents. Extraction uses the
 existing OpenAI configuration (`OPENAI_API_KEY` and `TAX_AGENT_LLM`) and sends document
 text or prepared images to the model. Uploaded originals and full document content are not kept in interview
-state. Staged answers are available for 24 hours while the server is running. Answers
+state. Staged answers (not the files) are kept for 24 hours as small JSON files in a `staged` folder
+next to the SQLite file (`/data/staged` in Docker; `TAX_AGENT_STAGING_DIR` to move it), and are
+removed when the interview is deleted. Answers
 used in an interview and their source filenames appear in the interview history.
 
 Start the server as above (`python -m uvicorn src.app.api:app --reload`) and open
@@ -226,7 +230,9 @@ the owner `mcp-assistant`, so the preparer reviews both on `/preparer`. Fictiona
 Use your own AI assistant instead of our API key: `docs/mcp.md` (ChatGPT desktop app, Claude Desktop,
 Gemini CLI, Cherry Studio).
 
-Settings in `.env` (see `.env.example` and `docs/architecture.md`):
+Settings in `.env` (see `.env.example` and `docs/architecture.md`). To use Ollama, vLLM or another
+OpenAI-compatible server instead of OpenAI, and to see what each feature sends to the model, read
+`docs/llm-providers.md`; `scripts/compare_models.py` compares two configurations on the replay cases.
 
 ```dotenv
 OPENAI_API_KEY=            # Listwise ranking, model note reader and chat agent
@@ -236,24 +242,30 @@ TAX_AGENT_INTERVIEW_DB_PATH=        # optional: SQLite file (default logs/interv
 TAX_AGENT_INTERVIEW_DATABASE_URL=   # optional: PostgreSQL for interviews
 ```
 
-Interview API:
+Interview API (version 1.0.0). The full reference, with request and response examples, is at
+http://127.0.0.1:8000/docs (`/openapi.json` for the schema). With `TAX_AGENT_MODE=public`, both answer 404
+unless a preparer is signed in. Every path below also works without `/v1` (`/api/interviews`, ...), so
+older pages and scripts keep working; new code should use `/api/v1`.
 
 | Method | Path | Body | Returns |
 |---|---|---|---|
-| GET | `/api/playbooks` | | available scenarios |
-| POST | `/api/interviews` | `{"scenario": "intake", "document_ids": []}` | first unanswered question or summary + sidebar snapshot |
-| POST | `/api/interviews/{id}/answer` | `{"answer": "yes", "document_ids": []}` | sends text, staged files, or both, then returns the next question or summary |
-| POST | `/api/interview-documents` | multipart form with one or more `files` parts | per-file extraction status and staged IDs |
-| DELETE | `/api/interview-documents/{document_id}` | | removes a staged file's extracted answers |
-| PUT | `/api/interviews/{id}/documents` | `{"document_ids": ["..."]}` | syncs the active attachments and returns the current question or summary |
-| GET | `/api/interviews/{id}` | | snapshot + full history |
-| GET | `/api/interviews/{id}/summary.pdf` | | PDF summary of a completed interview in this browser |
-| GET | `/api/interviews` | | this browser's interview history |
-| POST | `/api/interviews/{id}/submit` | `{"note": ""}` | move a completed web interview to the review queue |
-| GET | `/api/preparer/interviews?status=waiting_for_preparer` | | interviews waiting for review (web and MCP), newest first |
-| GET | `/api/preparer/interviews/{id}` | | snapshot, history, source, summary, question labels |
-| GET | `/api/preparer/interviews/{id}/summary.pdf` | | full PDF review of the selected web or MCP interview, including in-progress interviews |
-| POST | `/api/preparer/interviews/{id}/decision` | `{"approve": true, "note": ""}` | preparer decision on any interview |
+| GET | `/api/v1/playbooks` | | available scenarios |
+| POST | `/api/v1/interviews` | `{"scenario": "intake", "document_ids": []}` | first unanswered question or summary + sidebar snapshot |
+| POST | `/api/v1/interviews/{id}/answer` | `{"answer": "yes", "document_ids": []}` | sends text, staged files, or both, then returns the next question or summary |
+| POST | `/api/v1/interview-documents` | multipart form with one or more `files` parts | per-file extraction status and staged IDs |
+| DELETE | `/api/v1/interview-documents/{document_id}` | | removes a staged file's extracted answers |
+| PUT | `/api/v1/interviews/{id}/documents` | `{"document_ids": ["..."]}` | syncs the active attachments and returns the current question or summary |
+| GET | `/api/v1/interviews/{id}` | | snapshot + full history |
+| GET | `/api/v1/interviews/{id}/summary.pdf` | | PDF summary of a completed interview in this browser |
+| GET | `/api/v1/interviews` | | this browser's interview history |
+| POST | `/api/v1/interviews/{id}/submit` | `{"note": ""}` | move a completed web interview to the review queue |
+| DELETE | `/api/v1/interviews/{id}` | | delete one of this browser's interviews and its staged uploads (204; 404 if not yours) |
+| GET | `/api/v1/preparer/interviews?status=waiting_for_preparer` | | interviews waiting for review (web and MCP), newest first |
+| GET | `/api/v1/preparer/interviews/{id}` | | snapshot, history, source, summary, question labels |
+| GET | `/api/v1/preparer/interviews/{id}/summary.pdf` | | full PDF review of the selected web or MCP interview, including in-progress interviews |
+| POST | `/api/v1/preparer/interviews/{id}/decision` | `{"approve": true, "note": ""}` | preparer decision on any interview |
+| GET | `/api/v1/preparer/interviews/{id}/export.json` | | the interview as structured JSON (format: `docs/export.schema.json`); no uploaded file contents or Form 8843 details |
+| DELETE | `/api/v1/preparer/interviews/{id}` | | delete any interview and its staged uploads; each deletion writes an audit log line (id, who, when) |
 
 Tests (no OpenAI, Ollama or PostgreSQL needed):
 

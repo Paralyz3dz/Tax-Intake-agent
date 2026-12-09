@@ -22,6 +22,12 @@ Rules:
 Return JSON: {"value": "<string or null>", "reason": "<short reason>"}"""
 
 
+def unreadable_message(fact_name: str, reason: str) -> str:
+    """What the assistant sees when no model could read the note: the same text whatever the reason
+    (model down, timeout, daily limit, too many calls at once), always asking for the exact value."""
+    return f"{fact_name}: could not read the note automatically ({reason}); please enter the value directly"
+
+
 def make_normalizer(chat=None):
     """None when no model is configured, so the engine runs rules-only.
     `chat` replaces chat_json in tests (same (system, user) -> dict signature).
@@ -45,12 +51,32 @@ def make_normalizer(chat=None):
         try:
             result = chat(SYSTEM, user)
         except LLMUnavailable as exc:
-            raise ValueError(f"{fact['name']}: could not read the note automatically ({exc}); "
-                             "please enter the value directly") from None
+            raise ValueError(unreadable_message(fact["name"], str(exc))) from None
         value = result.get("value")
         if value in (None, "", "null"):
             raise ValueError(f"{fact['name']}: the note does not clearly answer this question - "
                              f"{result.get('reason', 'please ask again')}")
         return str(value)
+
+    return normalizer
+
+
+def make_fake_normalizer(delay: float):
+    """Load tests only (TAX_AGENT_FAKE_LLM_DELAY): stands in for the model with a fixed delay and no network.
+
+    Answers yes / the first option / 1000 / none by fact type, so a free-text answer always moves on.
+    """
+    import time
+
+    def normalizer(fact: dict, question: dict, note: str) -> str:
+        time.sleep(delay)
+        kind = fact["type"]
+        if kind == "bool":
+            return "yes"
+        if kind == "enum":
+            return fact["options"][0]
+        if kind == "money":
+            return "1000"
+        return "none"
 
     return normalizer

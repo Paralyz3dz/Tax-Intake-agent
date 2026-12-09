@@ -131,6 +131,9 @@
       font-size: .875rem; font-weight: 400;
     }
     .decision .buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+    .decision .delete-button { margin-right: auto; }
+    .delete-confirm { display: grid; gap: 8px; }
+    .delete-confirm p { margin: 0; font-size: .875rem; color: #88352e; }
     #status { margin: 0; font-size: .875rem; color: var(--muted); }
     #status:empty { position: absolute; }
     #status.error { color: #9b3c34; }
@@ -232,8 +235,10 @@
     status.textContent = text;
     status.classList.toggle('error', error);
   }
-  async function api(path, body) {
-    const res = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
+  async function api(path, body, method) {
+    const options = body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {};
+    if (method) options.method = method;
+    const res = await fetch(path, options);
     if (res.status === 401 || res.status === 403) { location.href = '/login?next=' + encodeURIComponent(location.pathname); }
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
@@ -292,7 +297,7 @@
     recentStatus.classList.remove('error');
     recentRetry.hidden = true;
     try {
-      const { interviews } = await api('/api/preparer/interviews?limit=9');
+      const { interviews } = await api('/api/v1/preparer/interviews?limit=9');
       recentRows.replaceChildren(...interviews.map(record => renderInterviewCard(record)));
       recentStatus.textContent = interviews.length ? '' : 'No interviews yet.';
     } catch (error) {
@@ -306,7 +311,7 @@
     const request = ++listRequest;
     if (listed === null) queueCount.textContent = 'Loading interviews…';
     try {
-      const data = await api('/api/preparer/interviews' + (tab ? `?status=${tab}` : ''));
+      const data = await api('/api/v1/preparer/interviews' + (tab ? `?status=${tab}` : ''));
       if (request !== listRequest) return;
       queueStatus.textContent = '';
       const snapshot = JSON.stringify(data.interviews);
@@ -390,13 +395,62 @@
     await Promise.allSettled([titleMotion.finished, detailMotion.finished]);
   }
 
+  function showReviewList() {
+    detailRequest++;
+    current = null;
+    const detail = $('#detail');
+    detail.hidden = true;
+    detail.replaceChildren();
+    pageHeading.prepend(reviewTitle);
+    navTitle.hidden = true;
+    pageHeading.hidden = false;
+    recentReviews.hidden = false;
+    markSelected();
+    listed = null;
+    loadRecent();
+    if (queue.open) loadList();
+    reviewTitle.tabIndex = -1;
+    reviewTitle.focus({ preventScroll: true });
+  }
+
+  function confirmDeletion(id, dec, buttons) {
+    const confirmBox = el('div', 'delete-confirm');
+    confirmBox.setAttribute('role', 'group');
+    confirmBox.setAttribute('aria-label', 'Confirm deletion');
+    const message = el('p', null, 'Delete this interview and its uploaded files? This cannot be undone.');
+    const cancel = el('button', 'secondary', 'Cancel'), confirm = el('button', 'danger', 'Delete');
+    [cancel, confirm].forEach(b => b.type = 'button');
+    const actions = el('div', 'buttons');
+    actions.append(cancel, confirm);
+    confirmBox.append(message, actions);
+    buttons.hidden = true;
+    dec.append(confirmBox);
+    cancel.focus();
+    const close = () => { confirmBox.remove(); buttons.hidden = false; buttons.querySelector('.delete-button')?.focus(); };
+    cancel.addEventListener('click', close);
+    confirmBox.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && !cancel.disabled) { event.preventDefault(); close(); }
+    });
+    confirm.addEventListener('click', async () => {
+      cancel.disabled = confirm.disabled = true;
+      try {
+        await api(`/api/v1/preparer/interviews/${encodeURIComponent(id)}`, undefined, 'DELETE');
+        showReviewList();
+        setStatus('Interview deleted.');
+      } catch (e) {
+        setStatus(e.message, true);
+        cancel.disabled = confirm.disabled = false;
+      }
+    });
+  }
+
   async function openInterview(id, fromQueue = false) {
     const request = ++detailRequest;
     const detail = $('#detail');
     setStatus('');
     if (fromQueue) queueStatus.textContent = '';
     try {
-      const d = await api(`/api/preparer/interviews/${id}`);
+      const d = await api(`/api/v1/preparer/interviews/${id}`);
       if (request !== detailRequest || (fromQueue && !queue.open)) return false;
       current = id;
       markSelected();
@@ -471,8 +525,11 @@
       const dec = el('footer', 'decision');
       const buttons = el('div', 'buttons');
       const download = el('a', 'download-button', 'Download review PDF');
-      download.href = `/api/preparer/interviews/${encodeURIComponent(id)}/summary.pdf`;
+      download.href = `/api/v1/preparer/interviews/${encodeURIComponent(id)}/summary.pdf`;
       download.download = '';
+      const remove = el('button', 'danger delete-button', 'Delete interview');
+      remove.type = 'button';
+      remove.addEventListener('click', () => confirmDeletion(id, dec, buttons));
       buttons.append(download);
       dec.append(buttons);
       if (st.status === 'waiting_for_preparer') {
@@ -486,7 +543,7 @@
         const decide = async (approve) => {
           ok.disabled = back.disabled = true;
           try {
-            await api(`/api/preparer/interviews/${id}/decision`, { approve, note: note.value.trim() });
+            await api(`/api/v1/preparer/interviews/${id}/decision`, { approve, note: note.value.trim() });
             await loadList();
             if (request === detailRequest && await openInterview(id)) {
               setStatus(approve ? 'Approved.' : 'Returned to the assistant.');
@@ -504,6 +561,7 @@
         const last = [...d.history].reverse().find(h => h.decision);
         if (last) box.append(el('p', 'meta', `Decision: ${human(last.decision)}${last.note ? ' — ' + last.note : ''}`));
       }
+      buttons.prepend(remove);
       detail.append(dec);
       if (fromQueue) queue.close();
       if (detail.hidden) await showReviewDetail(detail);
