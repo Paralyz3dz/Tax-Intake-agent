@@ -196,7 +196,13 @@ class InterviewService:
         search = None if settings.retrieval_enabled else _no_search
         normalizer = None
         document_chat = None
-        if settings.llm_enabled:
+        if settings.fake_llm_delay and settings.public:
+            logger.warning("TAX_AGENT_FAKE_LLM_DELAY is ignored in public mode")
+        elif settings.fake_llm_delay:
+            from src.llm.normalize import make_fake_normalizer
+            normalizer = make_fake_normalizer(settings.fake_llm_delay)
+            logger.warning("Load-test mode: fake note reader sleeping %.1fs, no model calls", settings.fake_llm_delay)
+        elif settings.llm_enabled:
             from src.llm.client import chat_json
             from src.llm.normalize import make_normalizer
             normalizer = make_normalizer()

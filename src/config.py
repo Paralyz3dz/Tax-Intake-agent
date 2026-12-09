@@ -28,6 +28,8 @@ Web service
     TAX_AGENT_INTERVIEW_DATABASE_URL         PostgreSQL instead of SQLite
     TAX_AGENT_GUIDE_EVIDENCE                 prebuilt guide passages
                                              (default data/processed/guide_evidence.json)
+    TAX_AGENT_FAKE_LLM_DELAY                 load tests only: seconds a fake note reader sleeps instead
+                                             of calling a model (scripts/load_test.py); ignored in public mode
 """
 from __future__ import annotations
 
@@ -128,6 +130,7 @@ class AppSettings:
     llm_calls_per_visitor: int = 200
     llm_calls_per_day: int = 2000
     retention_days: int = 0
+    fake_llm_delay: float = 0.0
 
 
 def _accounts(raw: str) -> dict[str, str]:
@@ -158,4 +161,5 @@ def app_settings() -> AppSettings:
         retrieval_enabled=_switch("TAX_AGENT_RETRIEVAL"),
         interview_db_path=Path(_env("TAX_AGENT_INTERVIEW_DB_PATH", default=str(ROOT / "logs" / "interviews.sqlite3"))),
         interview_database_url=_env("TAX_AGENT_INTERVIEW_DATABASE_URL") or None,
+        fake_llm_delay=_seconds("TAX_AGENT_FAKE_LLM_DELAY", 0.0) if _env("TAX_AGENT_FAKE_LLM_DELAY") else 0.0,
     )

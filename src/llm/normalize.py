@@ -54,3 +54,24 @@ def make_normalizer(chat=None):
         return str(value)
 
     return normalizer
+
+
+def make_fake_normalizer(delay: float):
+    """Load tests only (TAX_AGENT_FAKE_LLM_DELAY): stands in for the model with a fixed delay and no network.
+
+    Answers yes / the first option / 1000 / none by fact type, so a free-text answer always moves on.
+    """
+    import time
+
+    def normalizer(fact: dict, question: dict, note: str) -> str:
+        time.sleep(delay)
+        kind = fact["type"]
+        if kind == "bool":
+            return "yes"
+        if kind == "enum":
+            return fact["options"][0]
+        if kind == "money":
+            return "1000"
+        return "none"
+
+    return normalizer
