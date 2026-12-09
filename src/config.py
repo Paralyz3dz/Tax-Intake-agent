@@ -32,6 +32,8 @@ Web service
     LLM_QUEUE_TIMEOUT_SECONDS                seconds a call waits for a free slot before falling back to
                                              rules only, like a spent budget (default 10)
     TAX_AGENT_THREAD_POOL_SIZE               threads for request handlers (default 40)
+    TAX_AGENT_STAGING_DIR                    staged upload answers, shared by all workers
+                                             (default: "staged" next to the SQLite file, e.g. /data/staged)
     TAX_AGENT_FAKE_LLM_DELAY                 load tests only: seconds a fake note reader sleeps instead
                                              of calling a model (scripts/load_test.py); ignored in public mode
 """
@@ -145,6 +147,7 @@ class AppSettings:
     llm_max_concurrency: int = 8
     llm_queue_timeout: float = 10.0
     thread_pool_size: int = 40
+    staging_dir: Path | None = None
 
 
 def _accounts(raw: str) -> dict[str, str]:
@@ -157,6 +160,14 @@ def _accounts(raw: str) -> dict[str, str]:
                              "(create a hash with: python -m src.app.auth hash)")
         accounts[name.strip()] = hashed.strip()
     return accounts
+
+
+def _staging_dir() -> Path:
+    explicit = _env("TAX_AGENT_STAGING_DIR")
+    if explicit:
+        return Path(explicit)
+    database = Path(_env("TAX_AGENT_INTERVIEW_DB_PATH", default=str(ROOT / "logs" / "interviews.sqlite3")))
+    return database.parent / "staged"
 
 
 def app_settings() -> AppSettings:
@@ -179,4 +190,5 @@ def app_settings() -> AppSettings:
         llm_max_concurrency=_positive("LLM_MAX_CONCURRENCY", 8),
         llm_queue_timeout=_seconds("LLM_QUEUE_TIMEOUT_SECONDS", 10.0),
         thread_pool_size=_positive("TAX_AGENT_THREAD_POOL_SIZE", 40),
+        staging_dir=_staging_dir(),
     )

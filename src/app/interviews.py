@@ -7,12 +7,15 @@ without FastAPI and could sit behind another UI. Interviews are stored by owner 
 from __future__ import annotations
 
 from contextlib import contextmanager
+from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta, timezone
 import json
 import logging
-from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+import os
+from pathlib import Path
+import re
 from threading import BoundedSemaphore, Lock
-from time import monotonic
+from time import time
 from uuid import uuid4
 
 from src.config import app_settings
@@ -53,11 +56,70 @@ class StagedDocumentUnavailable(RuntimeError):
 
 @dataclass
 class StagedDocument:
+    """Answers read from one uploaded file, waiting to be attached. expires_at: Unix time."""
     owner: str
     scenario: str
     name: str
     facts: dict
     expires_at: float
+
+
+STAGED_SECONDS = 24 * 60 * 60
+
+
+class StagedDocuments:
+    """Staged uploads by document id: in memory (directory None), or one JSON file per document in a
+    directory (e.g. /data/staged) that every worker process shares. Holds extracted answers, never the
+    uploaded file itself. Expired entries are dropped by purge()."""
+
+    _ID = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+
+    def __init__(self, directory: Path | None = None):
+        self._directory = Path(directory) if directory else None
+        self._memory: dict[str, StagedDocument] = {}
+        if self._directory:
+            self._directory.mkdir(parents=True, exist_ok=True)
+
+    def _path(self, document_id: str) -> Path | None:
+        return self._directory / f"{document_id}.json" if self._ID.match(document_id) else None
+
+    def get(self, document_id: str) -> StagedDocument | None:
+        if self._directory is None:
+            return self._memory.get(document_id)
+        path = self._path(document_id)
+        try:
+            return StagedDocument(**json.loads(path.read_text(encoding="utf-8"))) if path else None
+        except (OSError, ValueError, TypeError):
+            return None
+
+    def __contains__(self, document_id: str) -> bool:
+        return self.get(document_id) is not None
+
+    def __setitem__(self, document_id: str, document: StagedDocument) -> None:
+        if self._directory is None:
+            self._memory[document_id] = document
+            return
+        path = self._path(document_id)
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(asdict(document)), encoding="utf-8")
+        os.replace(temporary, path)  # readers never see a half-written file
+
+    def pop(self, document_id: str, default=None):
+        document = self.get(document_id)
+        if self._directory is None:
+            self._memory.pop(document_id, None)
+        elif document is not None:
+            self._path(document_id).unlink(missing_ok=True)
+        return document if document is not None else default
+
+    def purge(self, now: float) -> None:
+        if self._directory is None:
+            self._memory = {key: doc for key, doc in self._memory.items() if doc.expires_at > now}
+            return
+        for path in self._directory.glob("*.json"):
+            document = self.get(path.stem)
+            if document is None or document.expires_at <= now:
+                path.unlink(missing_ok=True)
 
 
 def list_playbooks() -> list[dict]:
@@ -169,6 +231,32 @@ def _no_search(query: str) -> dict:
     return {"matches": []}
 
 
+class KeyedLocks:
+    """One lock per key (an interview id, a chat session id). Different keys never wait on each other.
+    An entry lives only while some caller uses it, so the dictionary does not grow."""
+
+    def __init__(self):
+        self._guard = Lock()
+        self._locks: dict[str, list] = {}  # key -> [Lock, callers using it]
+
+    def __len__(self) -> int:
+        return len(self._locks)
+
+    @contextmanager
+    def __call__(self, key: str):
+        with self._guard:
+            entry = self._locks.setdefault(key, [Lock(), 0])
+            entry[1] += 1
+        try:
+            with entry[0]:
+                yield
+        finally:
+            with self._guard:
+                entry[1] -= 1
+                if entry[1] == 0 and self._locks.get(key) is entry:
+                    del self._locks[key]
+
+
 class _Unchanged:
     """Returned by an _update() change that found nothing to write."""
 
@@ -193,7 +281,8 @@ class InterviewService:
     """
 
     def __init__(self, search=None, normalizer=None, document_chat=None, store=None, *, tax_chat=None,
-                 evidence=None, model_slots: int = 8, model_queue_timeout: float = 10.0):
+                 evidence=None, model_slots: int = 8, model_queue_timeout: float = 10.0,
+                 staging_dir: Path | None = None):
         self.search = search
         self.evidence = evidence
         self.normalizer = normalizer
@@ -202,27 +291,10 @@ class InterviewService:
         self._store = store if store is not None else InterviewStore()
         self._lock = Lock()  # guards self._documents only, for the moment it is read or changed
         self._cache: dict[tuple, dict] = {}
-        self._documents: dict[str, StagedDocument] = {}
-        self._locks_guard = Lock()
-        self._locks: dict[str, list] = {}  # interview_id -> [Lock, requests using it]
+        self._documents = StagedDocuments(staging_dir)
+        self._interview_lock = KeyedLocks()
         self._model_slots = BoundedSemaphore(model_slots)
         self.model_queue_timeout = model_queue_timeout
-
-    @contextmanager
-    def _interview_lock(self, interview_id: str):
-        """This interview's lock. Requests for different interviews never wait on each other.
-        An entry lives only while some request uses it, so the dictionary does not grow."""
-        with self._locks_guard:
-            entry = self._locks.setdefault(interview_id, [Lock(), 0])
-            entry[1] += 1
-        try:
-            with entry[0]:
-                yield
-        finally:
-            with self._locks_guard:
-                entry[1] -= 1
-                if entry[1] == 0 and self._locks.get(interview_id) is entry:
-                    del self._locks[interview_id]
 
     def _update(self, interview_id: str, owner: str, change):
         """Read the interview, apply change(interview) outside any lock, write it back.
@@ -302,7 +374,7 @@ class InterviewService:
         logger.info("Guide passages: %s", f"{len(evidence)} prebuilt" if evidence else "live retrieval only")
         return cls(search=search, normalizer=normalizer, document_chat=document_chat, store=store,
                    tax_chat=document_chat, evidence=evidence, model_slots=settings.llm_max_concurrency,
-                   model_queue_timeout=settings.llm_queue_timeout)
+                   model_queue_timeout=settings.llm_queue_timeout, staging_dir=settings.staging_dir)
 
     def _cached_search(self, query: str, *, question: dict | None = None) -> dict:
         """Retrieve once per query: a question shown again after an unreadable answer reuses the result.
@@ -491,8 +563,8 @@ class InterviewService:
         extracted = extract_document_facts(files, definition, questions, self._limited_chat(self.document_chat))
         reports = []
         with self._lock:
-            now = monotonic()
-            self._documents = {key: doc for key, doc in self._documents.items() if doc.expires_at > now}
+            now = time()
+            self._documents.purge(now)
             for item in extracted:
                 name, facts = item["name"], item["facts"]
                 report = {"id": None, "name": name, "count": len(facts)}
@@ -500,7 +572,7 @@ class InterviewService:
                     report["error"] = item["error"]
                 if facts:
                     document_id = str(uuid4())
-                    self._documents[document_id] = StagedDocument(owner, scenario, name, facts, now + 24 * 60 * 60)
+                    self._documents[document_id] = StagedDocument(owner, scenario, name, facts, now + STAGED_SECONDS)
                     report["id"] = document_id
                 reports.append(report)
         return {"tax_year": TAX_YEAR, "files": reports}
@@ -509,11 +581,11 @@ class InterviewService:
         with self._lock:
             document = self._documents.get(document_id)
             if document is not None and document.owner == owner:
-                del self._documents[document_id]
+                self._documents.pop(document_id)
 
     def _selected_documents(self, state: State, document_ids: list[str], owner: str, saved: dict) -> dict:
         documents = {}
-        now = monotonic()
+        now = time()
         for document_id in dict.fromkeys(document_ids):
             if document_id in saved:
                 documents[document_id] = saved[document_id]

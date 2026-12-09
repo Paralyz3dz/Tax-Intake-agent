@@ -155,9 +155,11 @@ questions are answered in place. The chat agent remains available as an API.
 returns `{"session_id": "...", "answer": "..."}`. Send the returned session ID
 with subsequent messages to preserve conversation context, including tool results.
 
-This local demo stores conversations in server memory. Use one worker; restarting
-the server clears all sessions. Refreshing the page starts a new conversation.
-An expired session returns HTTP 404; start a new session (`session_id: null`).
+Conversations are saved in the interview database (table `chat_sessions`), so they survive a
+restart and every worker process sees them. A session unused for 24 hours is deleted.
+An expired session returns HTTP 404; start a new session (`session_id: null`). If two messages to
+one session are answered at the same moment by different workers, the later one is answered again on
+the updated conversation, or gets HTTP 409 if that also collides.
 
 Run the API tests without calling OpenAI, Ollama, or PostgreSQL:
 
@@ -187,7 +189,9 @@ scanned pages as PNG or JPG images, or add a selectable text layer to the PDF.
 This prototype is intended for fictional or redacted documents. Extraction uses the
 existing OpenAI configuration (`OPENAI_API_KEY` and `TAX_AGENT_LLM`) and sends document
 text or prepared images to the model. Uploaded originals and full document content are not kept in interview
-state. Staged answers are available for 24 hours while the server is running. Answers
+state. Staged answers (not the files) are kept for 24 hours as small JSON files in a `staged` folder
+next to the SQLite file (`/data/staged` in Docker; `TAX_AGENT_STAGING_DIR` to move it), and are
+removed when the interview is deleted. Answers
 used in an interview and their source filenames appear in the interview history.
 
 Start the server as above (`python -m uvicorn src.app.api:app --reload`) and open

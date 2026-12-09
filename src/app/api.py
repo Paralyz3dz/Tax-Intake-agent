@@ -14,14 +14,12 @@ at the same paths under /api/... (hidden from the API reference).
 """
 import asyncio
 from contextlib import asynccontextmanager, suppress
-from copy import deepcopy
-from dataclasses import dataclass, field
 from hashlib import sha256
+import json
 import logging
 import re
 from secrets import token_urlsafe
 from pathlib import Path
-from threading import Lock
 from typing import Annotated
 from urllib.parse import quote
 from uuid import UUID, uuid4
@@ -29,6 +27,7 @@ from uuid import UUID, uuid4
 from anyio import to_thread
 from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
+from langchain_core.messages import BaseMessage, message_to_dict, messages_from_dict
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
@@ -38,13 +37,14 @@ from src.agent import create_tax_agent
 from src.app import auth
 from src.app.documents import MAX_FILE_BYTES, MAX_FILES
 from src.app.interviews import (DocumentExtractionUnavailable, InvalidInterviewAnswer, InterviewClosed,
-                                InterviewNotFound, InterviewService, StagedDocumentUnavailable,
+                                InterviewNotFound, InterviewService, KeyedLocks, StagedDocumentUnavailable,
                                 list_playbooks)
 from src.app.interview_pdf import render_interview_pdf, render_review_pdf
-from src.app.limits import current_visitor, get_budget
+from src.app.limits import current_visitor, get_budget, use_shared_budget
 from src.forms import f8843
 from src.llm.client import LLMUnavailable, set_call_guard
 from src.config import app_settings, llm_settings
+from src.db.shared_state import SharedState
 from src.workflow.engine import INTAKE
 
 
@@ -64,10 +64,15 @@ def interview_owner(request: Request, response: Response | None = None) -> str:
     return sha256(token.encode()).hexdigest()
 
 
-@dataclass
-class Session:
-    messages: list = field(default_factory=list)
-    lock: Lock = field(default_factory=Lock)
+def _encode_messages(messages: list) -> str:
+    """Chat history as JSON: user turns stay plain dicts, agent messages keep their LangChain type."""
+    return json.dumps([{"message": message_to_dict(item)} if isinstance(item, BaseMessage) else {"dict": item}
+                       for item in messages])
+
+
+def _decode_messages(raw: str) -> list:
+    return [messages_from_dict([item["message"]])[0] if "message" in item else item["dict"]
+            for item in json.loads(raw)]
 
 
 @asynccontextmanager
@@ -78,16 +83,23 @@ async def lifespan(app: FastAPI):
     auth.check_public_settings(app.state.settings)
     # Sync endpoints run in this thread pool; a request waiting on a model holds one thread.
     to_thread.current_default_thread_limiter().total_tokens = app.state.settings.thread_pool_size
-    app.state.login_attempts = auth.LoginAttempts()
-    set_call_guard(get_budget().charge)
     try:
         app.state.agent = create_tax_agent()
     except Exception as exc:
         logger.warning("Chat agent unavailable (%s); /api/chat will return 503", exc)
         app.state.agent = None
     app.state.interviews = InterviewService.from_env()
-    app.state.sessions = {}
-    app.state.sessions_lock = Lock()
+    # Chat sessions, model-call counts and sign-in failures live in the interview database, so every
+    # worker process sees the same ones. An in-memory database means one process: nothing to share.
+    store = app.state.interviews._store
+    app.state.shared = SharedState(store)
+    if store._memory is None:
+        app.state.login_attempts = auth.SharedLoginAttempts(app.state.shared)
+        set_call_guard(use_shared_budget(app.state.shared).charge)
+    else:
+        app.state.login_attempts = auth.LoginAttempts()
+        set_call_guard(get_budget().charge)
+    app.state.chat_lock = KeyedLocks()
     retention = asyncio.create_task(_retention_loop(app.state.interviews, app.state.settings.retention_days))
     yield
     set_call_guard(None)
@@ -283,40 +295,45 @@ def chat(payload: ChatRequest, request: Request):
     if not get_budget().allows(current_visitor.get()):
         raise HTTPException(429, DAILY_LIMIT)
     session_id = payload.session_id or uuid4()
-    with state.sessions_lock:
-        if payload.session_id is not None:
-            session = state.sessions.get(session_id)
-            if session is None:
-                raise HTTPException(404, "Session expired. Start a new conversation.")
-        else:
-            session = Session()
+    # One turn at a time per session inside this worker; across workers the version number catches a
+    # turn saved meanwhile, and this turn is then answered again on the newer history (once).
+    with state.chat_lock(str(session_id)):
+        for _ in range(2):
+            answer, saved = _chat_turn(state, payload, session_id)
+            if saved:
+                return ChatResponse(session_id=session_id, answer=answer)
+    raise HTTPException(409, "This conversation changed. Send your message again.")
 
-    with session.lock:
-        messages = deepcopy(session.messages)
-        messages.append({"role": "user", "content": payload.message})
-        try:
-            result = state.agent.invoke(
-                {"messages": messages}, config={"recursion_limit": 20}
-            )
-            final = result["messages"][-1]
-            if final.type != "ai" or getattr(final, "tool_calls", []):
-                raise ValueError("Agent did not produce a final answer.")
-            content = final.content
-            answer = content if isinstance(content, str) else "\n".join(
-                block.get("text", "") for block in content if isinstance(block, dict)
-            )
-            if not answer.strip():
-                raise ValueError("Agent returned an empty answer.")
-        except LLMUnavailable:
-            raise HTTPException(429, DAILY_LIMIT) from None
-        except Exception:
-            logger.exception("Chat agent invocation failed")
-            raise HTTPException(502, "Unable to get an answer. Please try again.") from None
 
-        session.messages = result["messages"]
-        with state.sessions_lock:
-            state.sessions[session_id] = session
-    return ChatResponse(session_id=session_id, answer=answer)
+def _chat_turn(state, payload: ChatRequest, session_id: UUID) -> tuple[str, bool]:
+    """Answer one message on the saved history; (answer, whether it was saved)."""
+    version = None
+    messages = []
+    if payload.session_id is not None:
+        found = state.shared.load_chat(str(session_id))
+        if found is None:
+            raise HTTPException(404, "Session expired. Start a new conversation.")
+        messages, version = _decode_messages(found[0]), found[1]
+    messages.append({"role": "user", "content": payload.message})
+    try:
+        result = state.agent.invoke(
+            {"messages": messages}, config={"recursion_limit": 20}
+        )
+        final = result["messages"][-1]
+        if final.type != "ai" or getattr(final, "tool_calls", []):
+            raise ValueError("Agent did not produce a final answer.")
+        content = final.content
+        answer = content if isinstance(content, str) else "\n".join(
+            block.get("text", "") for block in content if isinstance(block, dict)
+        )
+        if not answer.strip():
+            raise ValueError("Agent returned an empty answer.")
+    except LLMUnavailable:
+        raise HTTPException(429, DAILY_LIMIT) from None
+    except Exception:
+        logger.exception("Chat agent invocation failed")
+        raise HTTPException(502, "Unable to get an answer. Please try again.") from None
+    return answer, state.shared.save_chat(str(session_id), _encode_messages(result["messages"]), version)
 
 
 class StartRequest(BaseModel):

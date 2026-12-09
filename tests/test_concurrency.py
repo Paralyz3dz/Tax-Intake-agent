@@ -89,7 +89,7 @@ def test_a_slow_model_call_does_not_hold_up_another_interview():
     reader.release.set()
     slow.join(5)
     assert box["result"]["output"]["type"] == "question"
-    assert svc._locks == {}  # lock entries are dropped once no request uses them
+    assert len(svc._interview_lock) == 0  # lock entries are dropped once no request uses them
 
 
 def test_a_write_made_during_a_model_call_is_kept():
@@ -176,3 +176,87 @@ def test_thread_pool_size_comes_from_settings_and_oversized_uploads_stop_early()
         response = http.post("/api/v1/interview-documents", content=b"x", headers={
             "content-type": "multipart/form-data; boundary=x", "content-length": str(MAX_UPLOAD_BYTES + 1)})
         assert response.status_code == 413
+
+
+# --- Two workers sharing one database (WEB_CONCURRENCY > 1) ---
+
+from concurrent.futures import ThreadPoolExecutor  # noqa: E402
+
+from src.app.auth import SharedLoginAttempts  # noqa: E402
+from src.app.interviews import StagedDocument  # noqa: E402
+from src.app.limits import SharedDailyBudget  # noqa: E402
+from src.db.interview_store import InterviewStore  # noqa: E402
+from src.db.shared_state import SharedState  # noqa: E402
+
+
+def _two_workers(tmp_path):
+    """Two services on one SQLite file and one staging folder, as two worker processes would be."""
+    database, staging = tmp_path / "interviews.sqlite3", tmp_path / "staged"
+    return [InterviewService(search=no_search, store=InterviewStore(path=database), staging_dir=staging)
+            for _ in range(2)]
+
+
+def test_two_workers_share_the_model_call_count(tmp_path):
+    first, second = [SharedDailyBudget(SharedState(svc._store), per_visitor=2, per_day=3)
+                     for svc in _two_workers(tmp_path)]
+    assert first.take("visitor-a") and second.take("visitor-a")
+    assert not first.take("visitor-a") and not second.allows("visitor-a")  # per visitor, across workers
+    assert second.take("visitor-b")
+    assert not first.take("visitor-c")  # the site's 3 calls are spent, counted by both workers
+
+
+def test_the_last_calls_are_never_handed_out_twice(tmp_path):
+    shared = SharedState(_two_workers(tmp_path)[0]._store)
+    budgets = [SharedDailyBudget(SharedState(InterviewStore(path=tmp_path / "interviews.sqlite3")), 100, 10)
+               for _ in range(4)]
+    with ThreadPoolExecutor(max_workers=20) as pool:
+        taken = list(pool.map(lambda i: budgets[i % 4].take(f"visitor-{i}"), range(20)))
+    assert sum(taken) == 10
+    assert shared.calls(budgets[0]._today(), "*") == 10
+
+
+def test_two_workers_share_the_sign_in_lockout(tmp_path):
+    first, second = [SharedLoginAttempts(SharedState(svc._store)) for svc in _two_workers(tmp_path)]
+    for attempt in range(10):
+        (first if attempt % 2 else second).fail("203.0.113.7")
+    assert first.blocked("203.0.113.7") and second.blocked("203.0.113.7")
+    assert not first.blocked("198.51.100.1")
+
+
+def test_sign_in_lockout_ends_after_the_window(tmp_path):
+    clock = [1_000.0]
+    attempts = SharedLoginAttempts(SharedState(_two_workers(tmp_path)[0]._store), clock=lambda: clock[0])
+    for _ in range(10):
+        attempts.fail("203.0.113.7")
+    assert attempts.blocked("203.0.113.7")
+    clock[0] += 15 * 60 + 1
+    assert not attempts.blocked("203.0.113.7")
+
+
+def test_an_upload_staged_by_one_worker_is_attached_and_deleted_by_another(tmp_path):
+    first, second = _two_workers(tmp_path)
+    first._documents["doc-1"] = StagedDocument("browser-a", "ca_w2_side_gig", "w2-fictional.pdf",
+                                               {"filing_status": "single"}, time.time() + 3600)
+    iid = second.start("ca_w2_side_gig", document_ids=["doc-1"], owner="browser-a")["state"]["interview_id"]
+    assert first.get(iid, owner="browser-a")["state"]["facts"]["filing_status"] == "single"
+    second.delete(iid, owner="browser-a")
+    assert "doc-1" not in first._documents
+    assert list((tmp_path / "staged").iterdir()) == []
+
+
+def test_expired_and_bad_staged_ids_are_unavailable(tmp_path):
+    first, _ = _two_workers(tmp_path)
+    first._documents["old"] = StagedDocument("a", "ca_w2_side_gig", "x.pdf", {}, time.time() - 1)
+    first._documents.purge(time.time())
+    assert "old" not in first._documents
+    assert first._documents.get("../interviews") is None  # ids never become paths outside the folder
+
+
+def test_chat_history_saved_by_one_worker_is_seen_by_another_and_conflicts_are_caught(tmp_path):
+    first, second = [SharedState(svc._store) for svc in _two_workers(tmp_path)]
+    assert first.save_chat("s1", "[]", None)
+    raw, version = second.load_chat("s1")
+    assert (raw, version) == ("[]", 1)
+    assert second.save_chat("s1", '[{"dict": {"role": "user", "content": "hi"}}]', version)
+    assert not first.save_chat("s1", "[]", version)  # first still holds version 1: its write is refused
+    assert first.load_chat("s1")[1] == 2

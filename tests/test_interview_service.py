@@ -1,7 +1,7 @@
 """Interview service + model normalizer, without FastAPI, DB, Ollama or OpenAI."""
 import json
 import sqlite3
-from time import monotonic
+from time import time
 
 import pytest
 
@@ -387,7 +387,7 @@ def _service_with_staged_upload(owner):
     """A service holding one staged upload (as stage_documents leaves it) attached to a new interview."""
     svc = InterviewService(search=no_search)
     svc._documents["doc-1"] = StagedDocument(owner, "ca_w2_side_gig", "w2-fictional.pdf",
-                                             {"filing_status": "single"}, monotonic() + 3600)
+                                             {"filing_status": "single"}, time() + 3600)
     iid = svc.start("ca_w2_side_gig", document_ids=["doc-1"], owner=owner)["state"]["interview_id"]
     return svc, iid
 

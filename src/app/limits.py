@@ -8,9 +8,12 @@ raises LLMUnavailable, which every caller already handles by falling back (rules
 unranked retrieval), so a spent budget never breaks an interview.
 
 Who the visitor is comes from current_visitor, which api.py sets per request (the browser's
-interview cookie, or its IP address). Counters live in this process's memory: run the web
-service as one worker (docs/deploy.md). A restart resets them, which only ever errs toward
-allowing calls; moving them to the database or Redis later changes this file only.
+interview cookie, or its IP address).
+
+Where the counters live:
+    web service   SharedDailyBudget, in the interview database (src/db/shared_state.py), so every
+                  worker process counts against the same caps and a restart keeps the count
+    MCP server    DailyBudget in its own memory, as before: its own count, same limits
 """
 from __future__ import annotations
 
@@ -63,11 +66,46 @@ class DailyBudget:
             raise LLMUnavailable("daily model limit reached")
 
 
-_budget: DailyBudget | None = None
+class SharedDailyBudget:
+    """DailyBudget whose counts are kept in the database, shared by all worker processes."""
+
+    def __init__(self, shared, per_visitor: int, per_day: int, clock=time.time):
+        self._shared = shared
+        self.per_visitor = per_visitor
+        self.per_day = per_day
+        self._clock = clock
+
+    def _today(self) -> str:
+        return datetime.fromtimestamp(self._clock(), timezone.utc).date().isoformat()
+
+    def allows(self, visitor: str) -> bool:
+        day = self._today()
+        return (self._shared.calls(day, "*") < self.per_day
+                and self._shared.calls(day, visitor) < self.per_visitor)
+
+    def take(self, visitor: str) -> bool:
+        return self._shared.take_call(self._today(), visitor, self.per_visitor, self.per_day)
+
+    def charge(self) -> None:
+        if not self.take(current_visitor.get()):
+            raise LLMUnavailable("daily model limit reached")
+
+
+_budget: DailyBudget | SharedDailyBudget | None = None
 _budget_lock = Lock()
 
 
-def get_budget() -> DailyBudget:
+def use_shared_budget(shared) -> SharedDailyBudget:
+    """Web service startup: count calls in the database instead of this process's memory."""
+    global _budget
+    from src.config import app_settings
+    s = app_settings()
+    with _budget_lock:
+        _budget = SharedDailyBudget(shared, s.llm_calls_per_visitor, s.llm_calls_per_day)
+        return _budget
+
+
+def get_budget() -> DailyBudget | SharedDailyBudget:
     """This process's budget, created from settings on first use.
 
     In the web app it is shared by the interview service and the chat page. The MCP server
