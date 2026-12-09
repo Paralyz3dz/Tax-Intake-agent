@@ -567,7 +567,9 @@ def rename_interview(interview_id: str, payload: RenameInterviewRequest, request
 @router.delete("/interviews/{interview_id}", status_code=204, tags=["Client"], summary="Delete one of my interviews")
 def delete_interview(interview_id: str, request: Request):
     try:
-        request.app.state.interviews.delete(interview_id, owner=interview_owner(request))
+        owner = interview_owner(request)
+        # The audit log names the browser by a short prefix of its opaque id, never by the invite code.
+        request.app.state.interviews.delete(interview_id, owner=owner, actor="client:" + owner[:12])
     except InterviewNotFound:
         raise HTTPException(404, "Interview not found.") from None
     return Response(status_code=204)
@@ -611,6 +613,18 @@ def preparer_get(interview_id: str, request: Request):
     except InterviewNotFound:
         raise HTTPException(404, "Interview not found.") from None
     return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+@router.delete("/preparer/interviews/{interview_id}", status_code=204, tags=["Preparer"],
+               summary="Delete any interview")
+def preparer_delete(interview_id: str, request: Request):
+    """Deletes the interview and its staged uploads, and writes an audit log line. 404 if there is none."""
+    session = request.state.session
+    try:
+        request.app.state.interviews.preparer_delete(interview_id, reviewer=session.name if session else "")
+    except InterviewNotFound:
+        raise HTTPException(404, "Interview not found.") from None
+    return Response(status_code=204)
 
 
 EXPORT_EXAMPLE = _json_example({

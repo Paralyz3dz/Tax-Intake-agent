@@ -156,6 +156,12 @@ def build_export(state: State, record: dict) -> dict:
     }
 
 
+def _audit_deletion(interview_id: str, actor: str) -> None:
+    """One audit line per deleted interview: id, who, when. Never answers or personal details."""
+    logger.info("Audit: interview %s deleted by %s at %s", interview_id, actor,
+                datetime.now(timezone.utc).isoformat(timespec="seconds"))
+
+
 def _no_search(query: str) -> dict:
     return {"matches": []}
 
@@ -261,10 +267,29 @@ class InterviewService:
                 raise InterviewNotFound(interview_id)
         return {"title": title}
 
-    def delete(self, interview_id: str, *, owner: str = "") -> None:
+    def delete(self, interview_id: str, *, owner: str = "", actor: str = "") -> None:
+        """Delete one of owner's interviews and its staged uploads. InterviewNotFound if it is not theirs."""
         with self._lock:
-            if not self._store.delete(owner, interview_id):
+            interview = self._store.get(owner, interview_id)
+            if interview is None or not self._store.delete(owner, interview_id):
                 raise InterviewNotFound(interview_id)
+            self._forget_documents(interview)
+        _audit_deletion(interview_id, actor or "client")
+
+    def preparer_delete(self, interview_id: str, *, reviewer: str = "") -> None:
+        """delete() for an interview of any owner."""
+        with self._lock:
+            found = self._store.find(interview_id)
+            interview = self._store.get(found["owner"], interview_id) if found else None
+            if interview is None or not self._store.delete_by_id(interview_id):
+                raise InterviewNotFound(interview_id)
+            self._forget_documents(interview)
+        _audit_deletion(interview_id, "preparer:" + (reviewer or "local"))
+
+    def _forget_documents(self, interview: Interview) -> None:
+        """Drop the staged uploads attached to a deleted interview (call with the lock held)."""
+        for document_id in interview.documents:
+            self._documents.pop(document_id, None)
 
     def start(self, scenario: str, priority: list[str] | None = None, background: str = "",
               document_ids: list[str] | None = None, *, owner: str = "") -> dict:

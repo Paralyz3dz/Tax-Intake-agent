@@ -133,6 +133,12 @@ class InterviewStore:
             )
             return cursor.rowcount == 1
 
+    def delete_by_id(self, interview_id: str) -> bool:
+        """Delete one interview whoever owns it (preparer); False if there was none."""
+        with self._connection() as conn:
+            cursor = self._execute(conn, "DELETE FROM guided_interviews WHERE interview_id = ?", (interview_id,))
+            return cursor.rowcount == 1
+
     def save(self, owner: str, interview: Interview) -> bool:
         now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
         with self._connection() as conn:

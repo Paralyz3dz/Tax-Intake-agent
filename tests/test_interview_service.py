@@ -1,10 +1,12 @@
 """Interview service + model normalizer, without FastAPI, DB, Ollama or OpenAI."""
 import json
 import sqlite3
+from time import monotonic
 
 import pytest
 
-from src.app.interviews import InterviewClosed, InterviewNotFound, InterviewService, list_playbooks, review_stats
+from src.app.interviews import (InterviewClosed, InterviewNotFound, InterviewService, StagedDocument,
+                                list_playbooks, review_stats)
 from src.db.interview_store import InterviewStore
 from src.llm.interview_qa import ANSWER, CLASSIFY, NO_EVIDENCE, REVIEW, respond_to_question
 from src.llm.normalize import make_normalizer
@@ -379,3 +381,39 @@ def test_review_stats_counts_who_read_each_answer():
     assert review_stats(history, "2026-12-01T10:00:00+00:00") == {
         "answers": 3, "by_rules": 1, "by_model": 1, "unsure": 1, "client_minutes": 4,
     }
+
+
+def _service_with_staged_upload(owner):
+    """A service holding one staged upload (as stage_documents leaves it) attached to a new interview."""
+    svc = InterviewService(search=no_search)
+    svc._documents["doc-1"] = StagedDocument(owner, "ca_w2_side_gig", "w2-fictional.pdf",
+                                             {"filing_status": "single"}, monotonic() + 3600)
+    iid = svc.start("ca_w2_side_gig", document_ids=["doc-1"], owner=owner)["state"]["interview_id"]
+    return svc, iid
+
+
+def test_client_delete_removes_the_interview_and_its_staged_uploads(caplog):
+    """Only the owner can delete; the staged upload goes too; the audit line names id and actor, no answers."""
+    svc, iid = _service_with_staged_upload("browser-a")
+    svc.answer(iid, "yes", owner="browser-a")
+    with pytest.raises(InterviewNotFound):
+        svc.delete(iid, owner="browser-b")
+    assert "doc-1" in svc._documents
+
+    with caplog.at_level("INFO", logger="src.app.interviews"):
+        svc.delete(iid, owner="browser-a", actor="client:browser-a")
+    assert "doc-1" not in svc._documents
+    with pytest.raises(InterviewNotFound):
+        svc.get(iid, owner="browser-a")
+    audit = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Audit:")]
+    assert len(audit) == 1 and iid in audit[0] and "client:browser-a" in audit[0]
+    assert "single" not in audit[0] and "w2-fictional" not in audit[0]
+
+
+def test_preparer_delete_removes_any_owners_interview():
+    svc, iid = _service_with_staged_upload("browser-a")
+    svc.preparer_delete(iid, reviewer="alice")
+    assert "doc-1" not in svc._documents
+    assert svc._store.find(iid) is None
+    with pytest.raises(InterviewNotFound):
+        svc.preparer_delete(iid, reviewer="alice")

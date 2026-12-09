@@ -287,6 +287,14 @@ def test_only_preparers_can_export_an_interview(site):
     assert site.get(path).json()["interview_id"] == iid
 
 
+def test_only_preparers_can_delete_through_the_preparer_route(site):
+    site.post("/api/v1/login", json={"invite_code": "demo-1"})
+    iid = site.post("/api/v1/interviews", json={"scenario": "ca_w2_side_gig"}).json()["state"]["interview_id"]
+    assert site.delete(f"/api/v1/preparer/interviews/{iid}").status_code == 403
+    site.post("/api/v1/login", json={"username": "alice", "password": PASSWORD})
+    assert site.delete(f"/api/v1/preparer/interviews/{iid}").status_code == 204
+
+
 def test_repeated_failed_sign_ins_are_blocked(site):
     for _ in range(10):
         site.post("/api/login", json={"invite_code": "guess"})

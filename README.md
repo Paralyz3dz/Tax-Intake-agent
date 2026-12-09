@@ -253,11 +253,13 @@ older pages and scripts keep working; new code should use `/api/v1`.
 | GET | `/api/v1/interviews/{id}/summary.pdf` | | PDF summary of a completed interview in this browser |
 | GET | `/api/v1/interviews` | | this browser's interview history |
 | POST | `/api/v1/interviews/{id}/submit` | `{"note": ""}` | move a completed web interview to the review queue |
+| DELETE | `/api/v1/interviews/{id}` | | delete one of this browser's interviews and its staged uploads (204; 404 if not yours) |
 | GET | `/api/v1/preparer/interviews?status=waiting_for_preparer` | | interviews waiting for review (web and MCP), newest first |
 | GET | `/api/v1/preparer/interviews/{id}` | | snapshot, history, source, summary, question labels |
 | GET | `/api/v1/preparer/interviews/{id}/summary.pdf` | | full PDF review of the selected web or MCP interview, including in-progress interviews |
 | POST | `/api/v1/preparer/interviews/{id}/decision` | `{"approve": true, "note": ""}` | preparer decision on any interview |
 | GET | `/api/v1/preparer/interviews/{id}/export.json` | | the interview as structured JSON (format: `docs/export.schema.json`); no uploaded file contents or Form 8843 details |
+| DELETE | `/api/v1/preparer/interviews/{id}` | | delete any interview and its staged uploads; each deletion writes an audit log line (id, who, when) |
 
 Tests (no OpenAI, Ollama or PostgreSQL needed):
 

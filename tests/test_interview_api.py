@@ -200,6 +200,20 @@ class InterviewApiTests(unittest.TestCase):
         rows = self.client.get("/api/interviews").json()["interviews"]
         self.assertEqual([row["interview_id"] for row in rows], [second])
 
+    def test_preparer_can_delete_any_interview(self):
+        """Another browser's interview: the preparer deletes it (204), then it is gone everywhere (404)."""
+        other = TestClient(app)
+        self.addCleanup(other.close)
+        other.get("/interview")
+        iid = other.post("/api/v1/interviews", json={"scenario": "ca_w2_side_gig"}).json()["state"]["interview_id"]
+        review = f"/api/v1/preparer/interviews/{iid}"
+        deleted = self.client.delete(review)
+        self.assertEqual(deleted.status_code, 204)
+        self.assertEqual(deleted.content, b"")
+        self.assertEqual(self.client.get(review).status_code, 404)
+        self.assertEqual(other.get(f"/api/v1/interviews/{iid}").status_code, 404)
+        self.assertEqual(self.client.delete(review).status_code, 404)
+
     def test_errors(self):
         """Unknown scenario / interview -> 404; blank answer -> 422."""
         self.assertEqual(self.client.post("/api/interviews", json={"scenario": "nope"}).status_code, 404)
