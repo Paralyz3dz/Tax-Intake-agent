@@ -43,7 +43,7 @@ from src.app.interview_pdf import render_interview_pdf, render_review_pdf
 from src.app.limits import current_visitor, get_budget
 from src.forms import f8843
 from src.llm.client import LLMUnavailable, set_call_guard
-from src.config import app_settings
+from src.config import app_settings, llm_settings
 from src.workflow.engine import INTAKE
 
 
@@ -230,7 +230,8 @@ def current_session(request: Request):
 def healthz(request: Request):
     service = request.app.state.interviews
     return {"status": "ok", "mode": "public" if request.app.state.settings.public else "local",
-            "llm": service.normalizer is not None, "chat": request.app.state.agent is not None,
+            "llm": service.normalizer is not None, "llm_provider": llm_settings().provider,
+            "chat": request.app.state.agent is not None,
             "guide_passages": len(service.evidence) if service.evidence is not None else 0}
 
 

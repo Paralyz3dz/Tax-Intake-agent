@@ -4,7 +4,8 @@ import pytest
 from src import config
 
 LLM_VARS = ("LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL", "LLM_EXTRACT_MODEL", "LLM_TEMPERATURE",
-            "OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_MODEL", "OPENAI_EXTRACT_MODEL", "OPENAI_TEMPERATURE")
+            "LLM_TIMEOUT_SECONDS", "OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_MODEL", "OPENAI_EXTRACT_MODEL",
+            "OPENAI_TEMPERATURE")
 
 
 @pytest.fixture(autouse=True)
@@ -43,6 +44,26 @@ def test_local_server_needs_no_key(monkeypatch):
     s = config.llm_settings()
     assert s.configured and s.base_url == "http://localhost:11434/v1"
     assert s.client_key
+
+
+def test_timeout_is_configurable_and_checked(monkeypatch):
+    assert config.llm_settings().timeout_seconds == 30.0
+    monkeypatch.setenv("LLM_TIMEOUT_SECONDS", "7.5")
+    assert config.llm_settings().timeout_seconds == 7.5
+    for bad in ("soon", "0", "-1"):
+        monkeypatch.setenv("LLM_TIMEOUT_SECONDS", bad)
+        with pytest.raises(ValueError, match="LLM_TIMEOUT_SECONDS"):
+            config.llm_settings()
+
+
+@pytest.mark.parametrize("base_url, provider", [
+    (None, "openai"), ("https://api.openai.com/v1", "openai"),
+    ("http://localhost:11434/v1", "custom"), ("https://openrouter.ai/api/v1", "custom"),
+])
+def test_provider_names_only_the_kind_of_server(monkeypatch, base_url, provider):
+    if base_url:
+        monkeypatch.setenv("LLM_BASE_URL", base_url)
+    assert config.llm_settings().provider == provider
 
 
 def test_switches(monkeypatch):

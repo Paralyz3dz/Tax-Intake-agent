@@ -226,7 +226,9 @@ the owner `mcp-assistant`, so the preparer reviews both on `/preparer`. Fictiona
 Use your own AI assistant instead of our API key: `docs/mcp.md` (ChatGPT desktop app, Claude Desktop,
 Gemini CLI, Cherry Studio).
 
-Settings in `.env` (see `.env.example` and `docs/architecture.md`):
+Settings in `.env` (see `.env.example` and `docs/architecture.md`). To use Ollama, vLLM or another
+OpenAI-compatible server instead of OpenAI, and to see what each feature sends to the model, read
+`docs/llm-providers.md`; `scripts/compare_models.py` compares two configurations on the replay cases.
 
 ```dotenv
 OPENAI_API_KEY=            # Listwise ranking, model note reader and chat agent

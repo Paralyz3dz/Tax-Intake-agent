@@ -3,7 +3,8 @@ client.py: the only place in the project that talks to an LLM provider.
 
 Everything else calls chat_json() and never imports a provider SDK. Any OpenAI-compatible
 server works (OpenAI, OpenRouter, DeepSeek, Azure, a local Ollama or vLLM): set LLM_BASE_URL,
-LLM_API_KEY and LLM_EXTRACT_MODEL (see src/config.py; the old OPENAI_* names still work).
+LLM_API_KEY and LLM_EXTRACT_MODEL (see src/config.py and docs/llm-providers.md; the old
+OPENAI_* names still work).
 
 A call guard (set_call_guard) runs before every model call: the web service installs the daily
 budget there (src/app/limits.py). Offline scripts install none, so they are never limited.
@@ -46,13 +47,14 @@ def check_call_guard() -> None:
         _call_guard()
 
 
-def chat_json(system: str, user: str, model: str | None = None, timeout: float = 30, *,
+def chat_json(system: str, user: str, model: str | None = None, timeout: float | None = None, *,
               images: Sequence[tuple[str, bytes]] = (), response_format: dict | None = None,
               max_completion_tokens: int | None = None) -> dict:
     """One system + one user message -> the reply as a dict (temperature 0, JSON mode).
 
     openai is imported only here, at call time, so tests and rules-only runs do not need it.
-    Every failure, including a call refused by the guard, is raised as LLMUnavailable.
+    Every failure, including a call refused by the guard or a timeout, is raised as LLMUnavailable.
+    timeout: seconds for this call; None = LLM_TIMEOUT_SECONDS.
     """
     check_call_guard()
     settings = llm_settings()
@@ -73,7 +75,8 @@ def chat_json(system: str, user: str, model: str | None = None, timeout: float =
                 "detail": "high",
             }})
     try:
-        client = OpenAI(api_key=settings.client_key, base_url=settings.base_url, timeout=timeout)
+        client = OpenAI(api_key=settings.client_key, base_url=settings.base_url,
+                        timeout=timeout if timeout is not None else settings.timeout_seconds, max_retries=0)
         response = client.chat.completions.create(
             model=model or settings.extract_model,
             temperature=0,

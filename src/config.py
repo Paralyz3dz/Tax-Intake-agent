@@ -10,6 +10,9 @@ LLM provider (any OpenAI-compatible server: OpenAI, OpenRouter, DeepSeek, Azure,
     LLM_MODEL            falls back to OPENAI_MODEL, default gpt-4o-mini (chat agent)
     LLM_EXTRACT_MODEL    falls back to OPENAI_EXTRACT_MODEL, then LLM_MODEL (JSON calls)
     LLM_TEMPERATURE      falls back to OPENAI_TEMPERATURE, default 0.5 (chat agent only)
+    LLM_TIMEOUT_SECONDS  seconds per model call before it counts as failed (default 30); a failed
+                         call falls back to rules only, never an error page
+    See docs/llm-providers.md for OpenAI, Ollama and vLLM, and where the data goes.
 
 Web service
     TAX_AGENT_MODE                           local (default: no sign-in, for your own machine)
@@ -60,6 +63,17 @@ def _int(name: str, default: int) -> int:
     return value
 
 
+def _seconds(name: str, default: float) -> float:
+    raw = _env(name)
+    try:
+        value = float(raw) if raw else default
+    except ValueError:
+        raise ValueError(f"{name} must be a number of seconds (got {raw!r})") from None
+    if value <= 0:
+        raise ValueError(f"{name} must be more than 0 (got {value})")
+    return value
+
+
 @dataclass(frozen=True)
 class LLMSettings:
     api_key: str
@@ -67,6 +81,14 @@ class LLMSettings:
     model: str
     extract_model: str
     temperature: float
+    timeout_seconds: float = 30.0
+
+    @property
+    def provider(self) -> str:
+        """"openai" for api.openai.com (no base URL), "custom" for any other server. Safe to show: no URL or key."""
+        if not self.base_url or self.base_url.rstrip("/").startswith("https://api.openai.com"):
+            return "openai"
+        return "custom"
 
     @property
     def configured(self) -> bool:
@@ -88,6 +110,7 @@ def llm_settings() -> LLMSettings:
         model=model,
         extract_model=_env("LLM_EXTRACT_MODEL", "OPENAI_EXTRACT_MODEL", default=model),
         temperature=float(_env("LLM_TEMPERATURE", "OPENAI_TEMPERATURE", default="0.5")),
+        timeout_seconds=_seconds("LLM_TIMEOUT_SECONDS", 30.0),
     )
 
 

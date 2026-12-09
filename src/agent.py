@@ -56,6 +56,7 @@ def create_tax_agent():
         temperature=settings.temperature,
         api_key=settings.client_key,
         base_url=settings.base_url,
+        timeout=settings.timeout_seconds,
         callbacks=[CallGuard()],
     )
     tools = [search_tax_documents]
