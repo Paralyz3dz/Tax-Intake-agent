@@ -252,6 +252,28 @@ def test_preparer_decision_records_who_decided(site):
     assert service._get(iid, owner).state.history[-1] == {"decision": "approved", "note": "", "by": "alice"}
 
 
+def test_api_reference_is_hidden_from_everyone_but_preparers(site):
+    """Public mode: /docs and /openapi.json answer 404 until a preparer signs in."""
+    for path in ("/docs", "/openapi.json", "/redoc"):
+        assert site.get(path, follow_redirects=False).status_code == 404
+    site.post("/api/v1/login", json={"invite_code": "demo-1"})
+    assert site.get("/docs").status_code == 404
+    assert site.get("/openapi.json").status_code == 404
+    site.post("/api/v1/login", json={"username": "alice", "password": PASSWORD})
+    assert site.get("/docs").status_code == 200
+    assert site.get("/openapi.json").json()["info"]["title"] == "Tax Intake Agent API"
+
+
+def test_v1_paths_get_the_same_sign_in_rules(site):
+    """The sign-in gate covers /api/v1 exactly as it covers /api."""
+    assert site.post("/api/v1/interviews", json={"scenario": "ca_w2_side_gig"}).status_code == 401
+    assert site.get("/api/v1/preparer/interviews").status_code == 401
+    assert site.get("/api/v1/session").status_code == 200
+    site.post("/api/v1/login", json={"invite_code": "demo-1"})
+    assert site.post("/api/v1/interviews", json={"scenario": "ca_w2_side_gig"}).status_code == 200
+    assert site.get("/api/v1/preparer/interviews").status_code == 403
+
+
 def test_repeated_failed_sign_ins_are_blocked(site):
     for _ in range(10):
         site.post("/api/login", json={"invite_code": "guess"})

@@ -151,7 +151,7 @@ python -m uvicorn src.app.api:app --host 127.0.0.1 --port 8000
 There is no separate chat page: http://127.0.0.1:8000 opens the interview, where tax
 questions are answered in place. The chat agent remains available as an API.
 
-`POST /api/chat` accepts `{"message": "Your question", "session_id": null}` and
+`POST /api/v1/chat` accepts `{"message": "Your question", "session_id": null}` and
 returns `{"session_id": "...", "answer": "..."}`. Send the returned session ID
 with subsequent messages to preserve conversation context, including tool results.
 
@@ -236,24 +236,27 @@ TAX_AGENT_INTERVIEW_DB_PATH=        # optional: SQLite file (default logs/interv
 TAX_AGENT_INTERVIEW_DATABASE_URL=   # optional: PostgreSQL for interviews
 ```
 
-Interview API:
+Interview API (version 1.0.0). The full reference, with request and response examples, is at
+http://127.0.0.1:8000/docs (`/openapi.json` for the schema). With `TAX_AGENT_MODE=public`, both answer 404
+unless a preparer is signed in. Every path below also works without `/v1` (`/api/interviews`, ...), so
+older pages and scripts keep working; new code should use `/api/v1`.
 
 | Method | Path | Body | Returns |
 |---|---|---|---|
-| GET | `/api/playbooks` | | available scenarios |
-| POST | `/api/interviews` | `{"scenario": "intake", "document_ids": []}` | first unanswered question or summary + sidebar snapshot |
-| POST | `/api/interviews/{id}/answer` | `{"answer": "yes", "document_ids": []}` | sends text, staged files, or both, then returns the next question or summary |
-| POST | `/api/interview-documents` | multipart form with one or more `files` parts | per-file extraction status and staged IDs |
-| DELETE | `/api/interview-documents/{document_id}` | | removes a staged file's extracted answers |
-| PUT | `/api/interviews/{id}/documents` | `{"document_ids": ["..."]}` | syncs the active attachments and returns the current question or summary |
-| GET | `/api/interviews/{id}` | | snapshot + full history |
-| GET | `/api/interviews/{id}/summary.pdf` | | PDF summary of a completed interview in this browser |
-| GET | `/api/interviews` | | this browser's interview history |
-| POST | `/api/interviews/{id}/submit` | `{"note": ""}` | move a completed web interview to the review queue |
-| GET | `/api/preparer/interviews?status=waiting_for_preparer` | | interviews waiting for review (web and MCP), newest first |
-| GET | `/api/preparer/interviews/{id}` | | snapshot, history, source, summary, question labels |
-| GET | `/api/preparer/interviews/{id}/summary.pdf` | | full PDF review of the selected web or MCP interview, including in-progress interviews |
-| POST | `/api/preparer/interviews/{id}/decision` | `{"approve": true, "note": ""}` | preparer decision on any interview |
+| GET | `/api/v1/playbooks` | | available scenarios |
+| POST | `/api/v1/interviews` | `{"scenario": "intake", "document_ids": []}` | first unanswered question or summary + sidebar snapshot |
+| POST | `/api/v1/interviews/{id}/answer` | `{"answer": "yes", "document_ids": []}` | sends text, staged files, or both, then returns the next question or summary |
+| POST | `/api/v1/interview-documents` | multipart form with one or more `files` parts | per-file extraction status and staged IDs |
+| DELETE | `/api/v1/interview-documents/{document_id}` | | removes a staged file's extracted answers |
+| PUT | `/api/v1/interviews/{id}/documents` | `{"document_ids": ["..."]}` | syncs the active attachments and returns the current question or summary |
+| GET | `/api/v1/interviews/{id}` | | snapshot + full history |
+| GET | `/api/v1/interviews/{id}/summary.pdf` | | PDF summary of a completed interview in this browser |
+| GET | `/api/v1/interviews` | | this browser's interview history |
+| POST | `/api/v1/interviews/{id}/submit` | `{"note": ""}` | move a completed web interview to the review queue |
+| GET | `/api/v1/preparer/interviews?status=waiting_for_preparer` | | interviews waiting for review (web and MCP), newest first |
+| GET | `/api/v1/preparer/interviews/{id}` | | snapshot, history, source, summary, question labels |
+| GET | `/api/v1/preparer/interviews/{id}/summary.pdf` | | full PDF review of the selected web or MCP interview, including in-progress interviews |
+| POST | `/api/v1/preparer/interviews/{id}/decision` | `{"approve": true, "note": ""}` | preparer decision on any interview |
 
 Tests (no OpenAI, Ollama or PostgreSQL needed):
 

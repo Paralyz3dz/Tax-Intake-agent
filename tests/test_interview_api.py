@@ -31,6 +31,31 @@ class InterviewApiTests(unittest.TestCase):
         ids = [p["id"] for p in self.client.get("/api/playbooks").json()["playbooks"]]
         self.assertIn("ca_retiree", ids)
 
+    def test_v1_and_legacy_paths_reach_the_same_endpoints(self):
+        """/api/v1/... is the documented path; /api/... still works and sees the same data."""
+        started = self.client.post("/api/v1/interviews", json={"scenario": "ca_w2_side_gig"})
+        self.assertEqual(started.status_code, 200)
+        iid = started.json()["state"]["interview_id"]
+        for prefix in ("/api/v1", "/api"):
+            detail = self.client.get(f"{prefix}/interviews/{iid}")
+            self.assertEqual(detail.status_code, 200, prefix)
+            self.assertEqual(detail.json()["state"]["interview_id"], iid)
+            self.assertEqual(self.client.get(f"{prefix}/preparer/interviews/{iid}").status_code, 200, prefix)
+        self.client.post(f"/api/interviews/{iid}/answer", json={"answer": "single"})
+        self.assertEqual(self.client.get(f"/api/v1/interviews/{iid}").json()["state"]["facts"],
+                         {"filing_status": "single"})
+
+    def test_api_reference_lists_each_endpoint_once_under_v1(self):
+        """Local mode serves /docs; the schema has only /api/v1 paths (the /api aliases are hidden)."""
+        self.assertEqual(self.client.get("/docs").status_code, 200)
+        spec = self.client.get("/openapi.json").json()
+        self.assertEqual(spec["info"], {"title": "Tax Intake Agent API", "version": "1.0.0"})
+        api_paths = [path for path in spec["paths"] if path.startswith("/api")]
+        self.assertTrue(api_paths)
+        self.assertTrue(all(path.startswith("/api/v1/") for path in api_paths))
+        operations = [op for path in spec["paths"].values() for op in path.values()]
+        self.assertTrue(all(op.get("summary") and op.get("tags") for op in operations))
+
     def test_interview_round_trip(self):
         r = self.client.post("/api/interviews", json={"scenario": "ca_w2_side_gig"}).json()
         iid = r["state"]["interview_id"]

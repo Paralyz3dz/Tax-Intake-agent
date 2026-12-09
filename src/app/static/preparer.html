@@ -292,7 +292,7 @@
     recentStatus.classList.remove('error');
     recentRetry.hidden = true;
     try {
-      const { interviews } = await api('/api/preparer/interviews?limit=9');
+      const { interviews } = await api('/api/v1/preparer/interviews?limit=9');
       recentRows.replaceChildren(...interviews.map(record => renderInterviewCard(record)));
       recentStatus.textContent = interviews.length ? '' : 'No interviews yet.';
     } catch (error) {
@@ -306,7 +306,7 @@
     const request = ++listRequest;
     if (listed === null) queueCount.textContent = 'Loading interviews…';
     try {
-      const data = await api('/api/preparer/interviews' + (tab ? `?status=${tab}` : ''));
+      const data = await api('/api/v1/preparer/interviews' + (tab ? `?status=${tab}` : ''));
       if (request !== listRequest) return;
       queueStatus.textContent = '';
       const snapshot = JSON.stringify(data.interviews);
@@ -396,7 +396,7 @@
     setStatus('');
     if (fromQueue) queueStatus.textContent = '';
     try {
-      const d = await api(`/api/preparer/interviews/${id}`);
+      const d = await api(`/api/v1/preparer/interviews/${id}`);
       if (request !== detailRequest || (fromQueue && !queue.open)) return false;
       current = id;
       markSelected();
@@ -471,7 +471,7 @@
       const dec = el('footer', 'decision');
       const buttons = el('div', 'buttons');
       const download = el('a', 'download-button', 'Download review PDF');
-      download.href = `/api/preparer/interviews/${encodeURIComponent(id)}/summary.pdf`;
+      download.href = `/api/v1/preparer/interviews/${encodeURIComponent(id)}/summary.pdf`;
       download.download = '';
       buttons.append(download);
       dec.append(buttons);
@@ -486,7 +486,7 @@
         const decide = async (approve) => {
           ok.disabled = back.disabled = true;
           try {
-            await api(`/api/preparer/interviews/${id}/decision`, { approve, note: note.value.trim() });
+            await api(`/api/v1/preparer/interviews/${id}/decision`, { approve, note: note.value.trim() });
             await loadList();
             if (request === detailRequest && await openInterview(id)) {
               setStatus(approve ? 'Approved.' : 'Returned to the assistant.');

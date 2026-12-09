@@ -645,10 +645,10 @@
     const body = new FormData();
     body.append('files', file);
     try {
-      const data = await api('/api/interview-documents?scenario=' + encodeURIComponent(interviewScenario), body);
+      const data = await api('/api/v1/interview-documents?scenario=' + encodeURIComponent(interviewScenario), body);
       const result = data.files[0];
       if (!attachments.includes(item)) {
-        if (result.id) await api(`/api/interview-documents/${result.id}`, undefined, 'DELETE');
+        if (result.id) await api(`/api/v1/interview-documents/${result.id}`, undefined, 'DELETE');
         return;
       }
       item.id = result.id;
@@ -664,7 +664,7 @@
     attachments = attachments.filter(attachment => attachment !== item);
     renderAttachments();
     attach.focus();
-    if (item.id) await api(`/api/interview-documents/${item.id}`, undefined, 'DELETE').catch(() => {});
+    if (item.id) await api(`/api/v1/interview-documents/${item.id}`, undefined, 'DELETE').catch(() => {});
   }
 
   function refList(refs) {
@@ -754,7 +754,7 @@
     const box = el('div', 'decision');
     const row = el('div', 'row');
     const download = el('a', 'download-button', 'Download summary PDF');
-    download.href = `/api/interviews/${encodeURIComponent(interviewId)}/summary.pdf`;
+    download.href = `/api/v1/interviews/${encodeURIComponent(interviewId)}/summary.pdf`;
     download.download = '';
     row.append(download);
     if (['f_visa', 'j_visa', 'm_visa'].includes(s.facts.student_visa_type)) {
@@ -783,7 +783,7 @@
         submitReview.disabled = note.disabled = true;
         renderAttachments();
         try {
-          const data = await api(`/api/interviews/${encodeURIComponent(interviewId)}/submit`, { note: note.value.trim() });
+          const data = await api(`/api/v1/interviews/${encodeURIComponent(interviewId)}/submit`, { note: note.value.trim() });
           renderSidebar(data.state);
           note.remove();
           submitReview.remove();
@@ -985,7 +985,7 @@
     setStatus('Starting interview…', false, setupStatus);
     try {
       const student = mode === STUDENT_SCENARIO;
-      const data = await api('/api/interviews', {
+      const data = await api('/api/v1/interviews', {
         scenario: mode,
         priority: student ? [] : chosen,
         background: student ? '' : $('#background').value.trim()
@@ -1148,7 +1148,7 @@
       const request = historyRequest;
       input.readOnly = save.disabled = cancel.disabled = true;
       try {
-        const result = await api('/api/interviews/' + encodeURIComponent(id), { title: value }, 'PATCH');
+        const result = await api('/api/v1/interviews/' + encodeURIComponent(id), { title: value }, 'PATCH');
         title.textContent = result.title;
         edit.setAttribute('aria-label', 'Rename ' + result.title);
         remove.setAttribute('aria-label', 'Delete ' + result.title);
@@ -1190,7 +1190,7 @@
       busy = confirm.disabled = cancel.disabled = true;
       setStatus('Deleting interview…', false, historyStatus);
       try {
-        historyDeletion = api('/api/interviews/' + encodeURIComponent(id), undefined, 'DELETE');
+        historyDeletion = api('/api/v1/interviews/' + encodeURIComponent(id), undefined, 'DELETE');
         await historyDeletion;
         if (id === interviewId) clearDeletedInterview();
         const restoreFocus = closeHistoryAction === close;
@@ -1226,7 +1226,7 @@
     historyDialog.showModal();
     try {
       if (historyDeletion) await historyDeletion.catch(() => {});
-      const data = await api('/api/interviews');
+      const data = await api('/api/v1/interviews');
       if (request !== historyRequest || !historyDialog.open) return;
       historyList.append(...data.interviews.map(renderHistoryEntry));
       setStatus(data.interviews.length ? '' : 'No interviews yet.', false, historyStatus);
@@ -1244,7 +1244,7 @@
     busy = true;
     setStatus('Opening interview…', false, historyStatus);
     try {
-      const data = await api('/api/interviews/' + encodeURIComponent(id));
+      const data = await api('/api/v1/interviews/' + encodeURIComponent(id));
       if (request !== historyRequest || !historyDialog.open) return;
       historyDialog.close();
       await activateInterview(data);
@@ -1267,7 +1267,7 @@
     renderAttachments();
     setStatus(files.length ? 'Sending attachments…' : 'Checking the answer…');
     try {
-      const data = await api(`/api/interviews/${interviewId}/answer`, {
+      const data = await api(`/api/v1/interviews/${interviewId}/answer`, {
         answer: text || null,
         question_id: questionId,
         document_ids: files.map(file => file.id)
@@ -1302,9 +1302,9 @@
     refreshComposer();
     setStatus('Taking back the last answer…');
     try {
-      await api(`/api/interviews/${interviewId}/undo`, {});
+      await api(`/api/v1/interviews/${interviewId}/undo`, {});
       busy = false;
-      await activateInterview(await api(`/api/interviews/${interviewId}`));
+      await activateInterview(await api(`/api/v1/interviews/${interviewId}`));
       setStatus('Last answer taken back. Answer the question again.');
     } catch (e) {
       setStatus(e.message, true);
@@ -1408,7 +1408,7 @@
       wrap.append(btn);
     });
   }
-  api('/api/playbooks').then(data => {
+  api('/api/v1/playbooks').then(data => {
     intake = data.playbooks.find(p => p.id === SCENARIO) || null;
     if (!intake) throw new Error('The intake playbook (playbooks/modules/) was not found.');
     $('#mode-section').hidden = !data.playbooks.some(p => p.id === STUDENT_SCENARIO);
