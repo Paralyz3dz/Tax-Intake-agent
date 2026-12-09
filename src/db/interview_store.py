@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import sqlite3
+from threading import Lock
 
 import psycopg
 
@@ -27,16 +28,30 @@ class Interview:
         })
 
 
+SQLITE_BUSY_TIMEOUT_MS = 10_000
+
+
 class InterviewStore:
+    """Interviews in SQLite (one file, or in memory for tests) or PostgreSQL.
+
+    Thread safety: a file database opens one connection per operation, so threads never share one.
+    WAL mode lets readers carry on while one request writes, and a writer that finds the file locked
+    waits up to SQLITE_BUSY_TIMEOUT_MS instead of failing at once. The in-memory database has a single
+    connection, used by one thread at a time.
+    """
+
     def __init__(self, *, path=":memory:", postgres_url=None):
         self._postgres_url = postgres_url
         self._memory = None
+        self._memory_lock = Lock()
         self._path = path
         if not postgres_url:
-            if path == ":memory:":
-                self._memory = sqlite3.connect(path, check_same_thread=False)
+            if str(path) == ":memory:":
+                self._memory = sqlite3.connect(":memory:", check_same_thread=False)
             else:
                 Path(path).parent.mkdir(parents=True, exist_ok=True)
+                with self._connection() as conn:
+                    conn.execute("PRAGMA journal_mode=WAL")
         with self._connection() as conn:
             if postgres_url:
                 conn.execute("SELECT pg_advisory_xact_lock(452190852)")
@@ -69,10 +84,11 @@ class InterviewStore:
             with psycopg.connect(self._postgres_url, connect_timeout=10) as conn:
                 yield conn
         elif self._memory is not None:
-            with self._memory as conn:
+            with self._memory_lock, self._memory as conn:
                 yield conn
         else:
-            conn = sqlite3.connect(self._path, timeout=10)
+            conn = sqlite3.connect(self._path, timeout=SQLITE_BUSY_TIMEOUT_MS / 1000)
+            conn.execute(f"PRAGMA busy_timeout = {SQLITE_BUSY_TIMEOUT_MS}")
             try:
                 with conn:
                     yield conn

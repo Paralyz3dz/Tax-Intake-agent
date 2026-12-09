@@ -6,18 +6,21 @@ without FastAPI and could sit behind another UI. Interviews are stored by owner 
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from threading import Lock
+from threading import BoundedSemaphore, Lock
 from time import monotonic
 from uuid import uuid4
 
 from src.config import app_settings
 from src.app.documents import TAX_YEAR, extract_document_facts
 from src.db.interview_store import Interview, InterviewStore
+from src.llm.client import LLMUnavailable
 from src.llm.interview_qa import MAX_SEARCHES, respond_to_question
+from src.llm.normalize import unreadable_message
 from src.workflow.engine import (INTAKE, MODULES, PLAYBOOKS, apply_triggers, load_scenario, record_answer, review, undo, sections,
                                  start_interview, step, summarize)
 from src.workflow.guide_evidence import load as load_guide_evidence
@@ -166,6 +169,13 @@ def _no_search(query: str) -> dict:
     return {"matches": []}
 
 
+class _Unchanged:
+    """Returned by an _update() change that found nothing to write."""
+
+    def __init__(self, result):
+        self.result = result
+
+
 class InterviewService:
     """Owns all running interviews and calls the engine for each turn.
 
@@ -173,19 +183,96 @@ class InterviewService:
     normalizer  model note reader from src/llm/normalize.py (None = rules only)
     evidence    prebuilt guide passages (src/workflow/guide_evidence.py), served before any
                 live retrieval; None = always retrieve live
+    model_slots, model_queue_timeout
+                at most model_slots model calls at once; a call that waits longer than
+                model_queue_timeout seconds for a slot falls back to rules only
+
+    Concurrency (docs/perf.md): each interview has its own lock, held only to read or write it, never
+    during a model call. A write checks the store's version number, so a change made meanwhile by
+    another request (or another worker process) is detected and the change is redone once.
     """
 
     def __init__(self, search=None, normalizer=None, document_chat=None, store=None, *, tax_chat=None,
-                 evidence=None):
+                 evidence=None, model_slots: int = 8, model_queue_timeout: float = 10.0):
         self.search = search
         self.evidence = evidence
         self.normalizer = normalizer
         self.document_chat = document_chat
         self.tax_chat = tax_chat
         self._store = store if store is not None else InterviewStore()
-        self._lock = Lock()
+        self._lock = Lock()  # guards self._documents only, for the moment it is read or changed
         self._cache: dict[tuple, dict] = {}
         self._documents: dict[str, StagedDocument] = {}
+        self._locks_guard = Lock()
+        self._locks: dict[str, list] = {}  # interview_id -> [Lock, requests using it]
+        self._model_slots = BoundedSemaphore(model_slots)
+        self.model_queue_timeout = model_queue_timeout
+
+    @contextmanager
+    def _interview_lock(self, interview_id: str):
+        """This interview's lock. Requests for different interviews never wait on each other.
+        An entry lives only while some request uses it, so the dictionary does not grow."""
+        with self._locks_guard:
+            entry = self._locks.setdefault(interview_id, [Lock(), 0])
+            entry[1] += 1
+        try:
+            with entry[0]:
+                yield
+        finally:
+            with self._locks_guard:
+                entry[1] -= 1
+                if entry[1] == 0 and self._locks.get(interview_id) is entry:
+                    del self._locks[interview_id]
+
+    def _update(self, interview_id: str, owner: str, change):
+        """Read the interview, apply change(interview) outside any lock, write it back.
+
+        change mutates its private copy (model calls happen there) and returns the result, or
+        _Unchanged(result) when there is nothing to write. If another request saved the interview in
+        between, the change is redone once on the newer copy; a second conflict is InterviewClosed.
+        """
+        for _ in range(2):
+            with self._interview_lock(interview_id):
+                interview = self._get(interview_id, owner)
+            result = change(interview)
+            if isinstance(result, _Unchanged):
+                return result.result
+            with self._interview_lock(interview_id):
+                if self._store.save(owner, interview):
+                    return result
+        raise InterviewClosed("The interview changed. Reopen it from history and try again.")
+
+    def _take_model_slot(self) -> bool:
+        return self._model_slots.acquire(timeout=self.model_queue_timeout)
+
+    def _limited_normalizer(self):
+        """self.normalizer behind the model slots; a full queue reads like any other model failure."""
+        if self.normalizer is None:
+            return None
+        normalizer = self.normalizer
+
+        def limited(fact: dict, question: dict, note: str) -> str:
+            if not self._take_model_slot():
+                raise ValueError(unreadable_message(fact["name"], "too many requests at once"))
+            try:
+                return normalizer(fact, question, note)
+            finally:
+                self._model_slots.release()
+        return limited
+
+    def _limited_chat(self, chat):
+        """A chat function behind the model slots: a full queue raises LLMUnavailable, which callers handle."""
+        if chat is None:
+            return None
+
+        def limited(*args, **kwargs):
+            if not self._take_model_slot():
+                raise LLMUnavailable("too many requests at once")
+            try:
+                return chat(*args, **kwargs)
+            finally:
+                self._model_slots.release()
+        return limited
 
     @classmethod
     def from_env(cls) -> "InterviewService":
@@ -214,7 +301,8 @@ class InterviewService:
         evidence = load_guide_evidence(settings.guide_evidence)
         logger.info("Guide passages: %s", f"{len(evidence)} prebuilt" if evidence else "live retrieval only")
         return cls(search=search, normalizer=normalizer, document_chat=document_chat, store=store,
-                   tax_chat=document_chat, evidence=evidence)
+                   tax_chat=document_chat, evidence=evidence, model_slots=settings.llm_max_concurrency,
+                   model_queue_timeout=settings.llm_queue_timeout)
 
     def _cached_search(self, query: str, *, question: dict | None = None) -> dict:
         """Retrieve once per query: a question shown again after an unreadable answer reuses the result.
@@ -242,7 +330,7 @@ class InterviewService:
 
     def _step(self, state: State, owner: str, answer_text: str | None = None) -> tuple[State, dict]:
         return step(state, answer_text, question_search=self._search_question,
-                    normalizer=self.normalizer, auto_submit=owner == MCP_OWNER)
+                    normalizer=self._limited_normalizer(), auto_submit=owner == MCP_OWNER)
 
     def _get(self, interview_id: str, owner: str) -> Interview:
         interview = self._store.get(owner, interview_id)
@@ -250,52 +338,47 @@ class InterviewService:
             raise InterviewNotFound(interview_id)
         return interview
 
-    def _save(self, owner: str, interview: Interview) -> None:
-        if not self._store.save(owner, interview):
-            raise InterviewClosed("The interview changed. Reopen it from history and try again.")
-
     def list(self, owner: str = "") -> list[dict]:
-        with self._lock:
-            return self._store.list(owner)
+        return self._store.list(owner)
 
     def purge_older_than(self, days: int) -> int:
         if days <= 0:
             return 0
-        with self._lock:
-            removed = self._store.delete_not_updated_since(datetime.now(timezone.utc) - timedelta(days=days))
+        removed = self._store.delete_not_updated_since(datetime.now(timezone.utc) - timedelta(days=days))
         if removed:
             logger.info("Retention: deleted %d interview(s) not updated for %d days", removed, days)
         return removed
 
     def rename(self, interview_id: str, title: str, *, owner: str = "") -> dict:
-        with self._lock:
+        with self._interview_lock(interview_id):
             if not self._store.rename(owner, interview_id, title):
                 raise InterviewNotFound(interview_id)
         return {"title": title}
 
     def delete(self, interview_id: str, *, owner: str = "", actor: str = "") -> None:
         """Delete one of owner's interviews and its staged uploads. InterviewNotFound if it is not theirs."""
-        with self._lock:
+        with self._interview_lock(interview_id):
             interview = self._store.get(owner, interview_id)
             if interview is None or not self._store.delete(owner, interview_id):
                 raise InterviewNotFound(interview_id)
-            self._forget_documents(interview)
+        self._forget_documents(interview)
         _audit_deletion(interview_id, actor or "client")
 
     def preparer_delete(self, interview_id: str, *, reviewer: str = "") -> None:
         """delete() for an interview of any owner."""
-        with self._lock:
+        with self._interview_lock(interview_id):
             found = self._store.find(interview_id)
             interview = self._store.get(found["owner"], interview_id) if found else None
             if interview is None or not self._store.delete_by_id(interview_id):
                 raise InterviewNotFound(interview_id)
-            self._forget_documents(interview)
+        self._forget_documents(interview)
         _audit_deletion(interview_id, "preparer:" + (reviewer or "local"))
 
     def _forget_documents(self, interview: Interview) -> None:
-        """Drop the staged uploads attached to a deleted interview (call with the lock held)."""
-        for document_id in interview.documents:
-            self._documents.pop(document_id, None)
+        """Drop the staged uploads attached to a deleted interview."""
+        with self._lock:
+            for document_id in interview.documents:
+                self._documents.pop(document_id, None)
 
     def start(self, scenario: str, priority: list[str] | None = None, background: str = "",
               document_ids: list[str] | None = None, *, owner: str = "") -> dict:
@@ -305,31 +388,28 @@ class InterviewService:
         if scenario not in {p["id"] for p in list_playbooks()}:
             raise ValueError(f"Unknown scenario {scenario!r}")
         state = start_interview(scenario, priority, background)
-        with self._lock:
-            documents = self._selected_documents(state, document_ids or [], owner, {})
-            _, conflicts = self._update_document_facts(state, documents)
-            state, out = self._step(state, owner)
-            self._store.create(owner, Interview(state, out, documents, conflicts))
-            return {"output": out, "state": snapshot(state), "conflicts": conflicts}
+        documents = self._selected_documents(state, document_ids or [], owner, {})
+        _, conflicts = self._update_document_facts(state, documents)
+        state, out = self._step(state, owner)
+        self._store.create(owner, Interview(state, out, documents, conflicts))
+        return {"output": out, "state": snapshot(state), "conflicts": conflicts}
 
     def answer(self, interview_id: str, answer_text: str | None, question_id: str | None = None,
                *, owner: str = "", document_ids: list[str] | None = None, tax_questions: bool = False) -> dict:
         """One engine step. Returns {"output": question | error | summary, "state": snapshot}."""
         tax_qa = None
         if tax_questions and answer_text is not None:
-            with self._lock:
-                guide = self._get(interview_id, owner).output
+            guide = self._get(interview_id, owner).output
             if guide["type"] == "question" and (question_id is None or question_id == guide["question_id"]):
                 from src.workflow.engine import _default_search
 
                 question_id = guide["question_id"]
                 tax_qa = respond_to_question(
-                    self.tax_chat, self.search or _default_search, guide, answer_text, TAX_YEAR,
+                    self._limited_chat(self.tax_chat), self.search or _default_search, guide, answer_text, TAX_YEAR,
                     max_searches=1 if self.search is _no_search else MAX_SEARCHES,
                 )
 
-        with self._lock:
-            interview = self._get(interview_id, owner)
+        def change(interview: Interview):
             state = interview.state
             attachments_only = bool(document_ids) and answer_text is None
             if state.status != "in_progress" and not (attachments_only and state.status == "waiting_for_preparer"):
@@ -345,28 +425,30 @@ class InterviewService:
                     result = self._answer_with_documents(interview, None, document_ids, owner, tax_turn=turn)
                 else:
                     state.history.append(turn)
-                    self._save(owner, interview)
                     result = {"output": interview.output, "state": snapshot(state)}
+                unchanged = isinstance(result, _Unchanged)
+                result = result.result if unchanged else result
                 result["output"] = {"type": "tax_qa", "tax_qa": tax_qa, "guide": result["output"]}
-                return result
+                return _Unchanged(result) if unchanged else result
             if document_ids:
                 return self._answer_with_documents(interview, answer_text, document_ids, owner)
             interview.state, out = self._step(state, owner, answer_text)
             interview.output = out.get("guide", out)
-            self._save(owner, interview)
             return {"output": out, "state": snapshot(interview.state)}
+
+        return self._update(interview_id, owner, change)
 
     def undo(self, interview_id: str, *, owner: str = "") -> dict:
         """InterviewClosed after the preparer's decision, and also when there is nothing to undo."""
-        with self._lock:
-            interview = self._get(interview_id, owner)
+        def change(interview: Interview):
             try:
                 interview.state, out = undo(interview.state, question_search=self._search_question)
             except (RuntimeError, ValueError) as exc:
                 raise InterviewClosed(str(exc)) from None
             interview.output = out
-            self._save(owner, interview)
             return {"output": out, "state": snapshot(interview.state)}
+
+        return self._update(interview_id, owner, change)
 
     def _answer_with_documents(self, interview: Interview, answer_text: str | None,
                                document_ids: list[str], owner: str, *, tax_turn: dict | None = None) -> dict:
@@ -375,14 +457,14 @@ class InterviewService:
         uploaded = [{"id": key, "name": doc["name"]} for key, doc in selected.items()
                     if key not in interview.documents]
         if answer_text is None and not uploaded and tax_turn is None:
-            return {"output": interview.output, "state": snapshot(state), "conflicts": interview.conflicts}
+            return _Unchanged({"output": interview.output, "state": snapshot(state), "conflicts": interview.conflicts})
 
         if tax_turn is not None:
             if uploaded:
                 tax_turn["attachments"] = uploaded
             state.history.append(tax_turn)
         elif answer_text is not None:
-            error = record_answer(state, answer_text, self.normalizer)
+            error = record_answer(state, answer_text, self._limited_normalizer())
             if error is not None:
                 raise InvalidInterviewAnswer(error)
             if uploaded:
@@ -398,7 +480,6 @@ class InterviewService:
             interview.state, interview.output = self._step(state, owner)
         else:
             interview.output = summarize(state)
-        self._save(owner, interview)
         return {"output": interview.output, "state": snapshot(state), "conflicts": interview.conflicts}
 
     def stage_documents(self, scenario: str, files: list[tuple[str, bytes]], *, owner: str = "") -> dict:
@@ -407,7 +488,7 @@ class InterviewService:
         if self.document_chat is None:
             raise DocumentExtractionUnavailable("Document extraction requires an enabled model and OPENAI_API_KEY.")
         definition, questions = load_scenario(scenario)
-        extracted = extract_document_facts(files, definition, questions, self.document_chat)
+        extracted = extract_document_facts(files, definition, questions, self._limited_chat(self.document_chat))
         reports = []
         with self._lock:
             now = monotonic()
@@ -437,7 +518,8 @@ class InterviewService:
             if document_id in saved:
                 documents[document_id] = saved[document_id]
                 continue
-            document = self._documents.get(document_id)
+            with self._lock:
+                document = self._documents.get(document_id)
             if (document is None or document.owner != owner or document.expires_at <= now
                     or document.scenario != state.scenario):
                 raise StagedDocumentUnavailable("A staged file is unavailable. Remove it or upload it again.")
@@ -487,8 +569,7 @@ class InterviewService:
         return changed, sorted(conflicts)
 
     def sync_documents(self, interview_id: str, document_ids: list[str], *, owner: str = "") -> dict:
-        with self._lock:
-            interview = self._get(interview_id, owner)
+        def change(interview: Interview):
             state = interview.state
             if state.status not in {"in_progress", "waiting_for_preparer"}:
                 raise InterviewClosed(f"Interview is {state.status}")
@@ -502,12 +583,12 @@ class InterviewService:
                 interview.output = summarize(state)
             interview.documents = documents
             interview.conflicts = conflicts
-            self._save(owner, interview)
             return {"output": interview.output, "state": snapshot(interview.state), "conflicts": conflicts}
 
+        return self._update(interview_id, owner, change)
+
     def get(self, interview_id: str, *, owner: str = "") -> dict:
-        with self._lock:
-            interview = self._get(interview_id, owner)
+        interview = self._get(interview_id, owner)
         state = interview.state
         _, questions = load_scenario(state.scenario)
         prompts = {question["id"]: question["question"] for question in questions}
@@ -537,11 +618,10 @@ class InterviewService:
         }
 
     def submit_for_review(self, interview_id: str, note: str = "", *, owner: str = "") -> dict:
-        with self._lock:
-            interview = self._get(interview_id, owner)
+        def change(interview: Interview):
             state = interview.state
             if state.status == "waiting_for_preparer":
-                return {"state": snapshot(state)}
+                return _Unchanged({"state": snapshot(state)})
             if state.status != "in_progress":
                 raise InterviewClosed(f"Interview is {state.status}")
             if interview.output.get("type") != "summary":
@@ -550,16 +630,16 @@ class InterviewService:
             state.history.append({"submitted": True, "note": note,
                                   "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
             interview.output = interview.output | {"status": state.status}
-            self._save(owner, interview)
             return {"state": snapshot(state)}
+
+        return self._update(interview_id, owner, change)
 
     def decide(self, interview_id: str, approve: bool, note: str = "", *, owner: str = "",
                reviewer: str = "") -> dict:
         """Only while waiting_for_preparer (else InterviewClosed). Appends {"decision", "note", "at"} to history,
         plus "by" when a preparer is signed in.
         """
-        with self._lock:
-            interview = self._get(interview_id, owner)
+        def change(interview: Interview):
             state = interview.state
             if state.status != "waiting_for_preparer":
                 raise InterviewClosed(f"Interview is {state.status}, not waiting for the preparer")
@@ -567,26 +647,26 @@ class InterviewService:
             state.history.append({"decision": state.status, "note": note} | ({"by": reviewer} if reviewer else {})
                                  | {"at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
             interview.output = interview.output | {"status": state.status}
-            self._save(owner, interview)
             return {"state": snapshot(state)}
+
+        return self._update(interview_id, owner, change)
 
     def add_note(self, interview_id: str, note: str, *, owner: str = "") -> list[str]:
         """Record something else the client said; its trigger words move matching questions forward."""
-        with self._lock:
-            interview = self._get(interview_id, owner)
+        def change(interview: Interview):
             state = interview.state
             if state.status != "in_progress":
                 raise InterviewClosed(f"Interview is {state.status}")
             definition, _ = load_scenario(state.scenario)
             triggers = apply_triggers(state, definition, note)
             state.history.append({"note": note, "triggers": triggers})
-            self._save(owner, interview)
             return triggers
+
+        return self._update(interview_id, owner, change)
 
     def preparer_list(self, status: str | None = None, limit: int = 100) -> list[dict]:
         """All owners' interviews (web and MCP), newest first."""
-        with self._lock:
-            rows = self._store.list_all(status, limit)
+        rows = self._store.list_all(status, limit)
         items = []
         for row in rows:
             state = row["state"]
@@ -605,8 +685,7 @@ class InterviewService:
 
     def preparer_get(self, interview_id: str) -> dict:
         """One interview of any owner, with question labels, and the summary once finished."""
-        with self._lock:
-            found = self._store.find(interview_id)
+        found = self._store.find(interview_id)
         if found is None:
             raise InterviewNotFound(interview_id)
         result = self.get(interview_id, owner=found["owner"])
@@ -623,27 +702,24 @@ class InterviewService:
 
     def preparer_export(self, interview_id: str) -> dict:
         """build_export() for an interview of any owner."""
-        with self._lock:
-            found = self._store.find(interview_id)
-            if found is None:
-                raise InterviewNotFound(interview_id)
-            interview = self._get(interview_id, found["owner"])
+        found = self._store.find(interview_id)
+        if found is None:
+            raise InterviewNotFound(interview_id)
+        interview = self._get(interview_id, found["owner"])
         return build_export(interview.state, found)
 
     def summary_export(self, interview_id: str, *, owner: str) -> dict:
-        with self._lock:
-            record = self._store.find(interview_id)
-            if record is None or record["owner"] != owner:
-                raise InterviewNotFound(interview_id)
-            interview = self._get(interview_id, owner)
-            if interview.output.get("type") != "summary":
-                raise InterviewClosed("Finish the interview before downloading its summary.")
+        record = self._store.find(interview_id)
+        if record is None or record["owner"] != owner:
+            raise InterviewNotFound(interview_id)
+        interview = self._get(interview_id, owner)
+        if interview.output.get("type") != "summary":
+            raise InterviewClosed("Finish the interview before downloading its summary.")
         return {"state": snapshot(interview.state), "title": record["title"], "created_at": record["created_at"]}
 
     def preparer_decide(self, interview_id: str, approve: bool, note: str = "", *, reviewer: str = "") -> dict:
         """decide() for an interview of any owner."""
-        with self._lock:
-            found = self._store.find(interview_id)
+        found = self._store.find(interview_id)
         if found is None:
             raise InterviewNotFound(interview_id)
         return self.decide(interview_id, approve, note, owner=found["owner"], reviewer=reviewer)

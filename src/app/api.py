@@ -26,6 +26,7 @@ from typing import Annotated
 from urllib.parse import quote
 from uuid import UUID, uuid4
 
+from anyio import to_thread
 from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
@@ -75,6 +76,8 @@ async def lifespan(app: FastAPI):
     Public mode with missing sign-in settings refuses to start."""
     app.state.settings = app_settings()
     auth.check_public_settings(app.state.settings)
+    # Sync endpoints run in this thread pool; a request waiting on a model holds one thread.
+    to_thread.current_default_thread_limiter().total_tokens = app.state.settings.thread_pool_size
     app.state.login_attempts = auth.LoginAttempts()
     set_call_guard(get_budget().charge)
     try:
@@ -120,6 +123,8 @@ OPEN_PATHS = {"/login", "/healthz", "/workspace.css", "/interview/inter-variable
               "/interview/instrument-serif.ttf"} | {
     prefix + endpoint for prefix in API_PREFIXES for endpoint in ("/login", "/logout", "/session")}
 DOCS_PATHS = {"/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"}
+# The document upload limit: MAX_FILES files of MAX_FILE_BYTES each, plus room for the multipart framing.
+MAX_UPLOAD_BYTES = MAX_FILES * MAX_FILE_BYTES + 64 * 1024
 
 
 def _api_path(path: str) -> str | None:
@@ -488,9 +493,12 @@ async def stage_documents(request: Request, response: Response, scenario: str = 
     content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
     if content_type != "multipart/form-data":
         raise HTTPException(415, "Send the files as multipart form data.")
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, "This upload is too large. Choose smaller files.")
 
     async def limited_stream():
-        remaining = MAX_FILES * MAX_FILE_BYTES + 64 * 1024
+        remaining = MAX_UPLOAD_BYTES
         async for chunk in request.stream():
             remaining -= len(chunk)
             if remaining < 0:
