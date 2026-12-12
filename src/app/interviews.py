@@ -1,9 +1,4 @@
-"""
-interviews.py: the interview service behind the web API.
-
-Framework-free on purpose: api.py only translates HTTP <-> these methods, so this logic is tested
-without FastAPI and could sit behind another UI. Interviews are stored by owner so they can be resumed.
-"""
+"""The interview service behind the web API."""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -68,9 +63,7 @@ STAGED_SECONDS = 24 * 60 * 60
 
 
 class StagedDocuments:
-    """Staged uploads by document id: in memory (directory None), or one JSON file per document in a
-    directory (e.g. /data/staged) that every worker process shares. Holds extracted answers, never the
-    uploaded file itself. Expired entries are dropped by purge()."""
+    """Staged upload answers by document id, in memory or one JSON file each in a shared folder."""
 
     _ID = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 
@@ -175,10 +168,7 @@ EXPORT_SCHEMA_VERSION = "1.0"
 
 
 def build_export(state: State, record: dict) -> dict:
-    """The interview as structured JSON for other tools (docs/export.schema.json).
-
-    Only what the interview record holds: no uploaded file contents and no Form 8843 details (never stored).
-    """
+    """The interview as structured JSON for other tools (docs/export.schema.json)."""
     definition, questions = load_scenario(state.scenario)
     by_fact = {q["fact"]: q for q in questions}
     rules = {rule["id"]: rule for rule in definition["escalation_rules"]}
@@ -232,8 +222,7 @@ def _no_search(query: str) -> dict:
 
 
 class KeyedLocks:
-    """One lock per key (an interview id, a chat session id). Different keys never wait on each other.
-    An entry lives only while some caller uses it, so the dictionary does not grow."""
+    """One lock per key (interview id or chat session id); unused entries get removed."""
 
     def __init__(self):
         self._guard = Lock()
@@ -265,20 +254,7 @@ class _Unchanged:
 
 
 class InterviewService:
-    """Owns all running interviews and calls the engine for each turn.
-
-    search      retrieval function (None = real retrieval via engine._default_search)
-    normalizer  model note reader from src/llm/normalize.py (None = rules only)
-    evidence    prebuilt guide passages (src/workflow/guide_evidence.py), served before any
-                live retrieval; None = always retrieve live
-    model_slots, model_queue_timeout
-                at most model_slots model calls at once; a call that waits longer than
-                model_queue_timeout seconds for a slot falls back to rules only
-
-    Concurrency (docs/perf.md): each interview has its own lock, held only to read or write it, never
-    during a model call. A write checks the store's version number, so a change made meanwhile by
-    another request (or another worker process) is detected and the change is redone once.
-    """
+    """Owns all running interviews and calls the engine for each turn."""
 
     def __init__(self, search=None, normalizer=None, document_chat=None, store=None, *, tax_chat=None,
                  evidence=None, model_slots: int = 8, model_queue_timeout: float = 10.0,
@@ -289,7 +265,7 @@ class InterviewService:
         self.document_chat = document_chat
         self.tax_chat = tax_chat
         self._store = store if store is not None else InterviewStore()
-        self._lock = Lock()  # guards self._documents only, for the moment it is read or changed
+        self._lock = Lock()  # only protects self._documents
         self._cache: dict[tuple, dict] = {}
         self._documents = StagedDocuments(staging_dir)
         self._interview_lock = KeyedLocks()
@@ -297,12 +273,7 @@ class InterviewService:
         self.model_queue_timeout = model_queue_timeout
 
     def _update(self, interview_id: str, owner: str, change):
-        """Read the interview, apply change(interview) outside any lock, write it back.
-
-        change mutates its private copy (model calls happen there) and returns the result, or
-        _Unchanged(result) when there is nothing to write. If another request saved the interview in
-        between, the change is redone once on the newer copy; a second conflict is InterviewClosed.
-        """
+        """Read the interview, apply change(interview) outside any lock, write it back."""
         for _ in range(2):
             with self._interview_lock(interview_id):
                 interview = self._get(interview_id, owner)
@@ -318,7 +289,7 @@ class InterviewService:
         return self._model_slots.acquire(timeout=self.model_queue_timeout)
 
     def _limited_normalizer(self):
-        """self.normalizer behind the model slots; a full queue reads like any other model failure."""
+        """Wrap the note reader with the model slots; a full queue fails like any model error."""
         if self.normalizer is None:
             return None
         normalizer = self.normalizer
@@ -333,7 +304,7 @@ class InterviewService:
         return limited
 
     def _limited_chat(self, chat):
-        """A chat function behind the model slots: a full queue raises LLMUnavailable, which callers handle."""
+        """Wrap a chat function with the model slots; a full queue raises LLMUnavailable."""
         if chat is None:
             return None
 
@@ -348,9 +319,7 @@ class InterviewService:
 
     @classmethod
     def from_env(cls) -> "InterviewService":
-        """Build from src/config.py settings. Every model call goes through chat_json(), whose call guard
-        counts it against the daily budget (src/app/limits.py).
-        """
+        """Build the service from config.py settings (model calls count against the daily budget)."""
         settings = app_settings()
         search = None if settings.retrieval_enabled else _no_search
         normalizer = None
@@ -377,9 +346,7 @@ class InterviewService:
                    model_queue_timeout=settings.llm_queue_timeout, staging_dir=settings.staging_dir)
 
     def _cached_search(self, query: str, *, question: dict | None = None) -> dict:
-        """Retrieve once per query: a question shown again after an unreadable answer reuses the result.
-        Failed searches raise and are not cached, so they are retried.
-        """
+        """Search once per query and cache it; failed searches aren't cached so they get retried."""
         context = question if self.search is None and question is not None else {}
         key = (query, context.get("id"), context.get("question"), context.get("why_ask"))
         if key in self._cache:
@@ -428,7 +395,7 @@ class InterviewService:
         return {"title": title}
 
     def delete(self, interview_id: str, *, owner: str = "", actor: str = "") -> None:
-        """Delete one of owner's interviews and its staged uploads. InterviewNotFound if it is not theirs."""
+        """Delete one of the owner's interviews and its staged uploads (InterviewNotFound if not theirs)."""
         with self._interview_lock(interview_id):
             interview = self._store.get(owner, interview_id)
             if interview is None or not self._store.delete(owner, interview_id):
@@ -454,9 +421,7 @@ class InterviewService:
 
     def start(self, scenario: str, priority: list[str] | None = None, background: str = "",
               document_ids: list[str] | None = None, *, owner: str = "") -> dict:
-        """ValueError for an unknown scenario or priority section.
-        Returns {"output": first question guide, "state": snapshot}.
-        """
+        """Start an interview and return the first question; ValueError for an unknown scenario or section."""
         if scenario not in {p["id"] for p in list_playbooks()}:
             raise ValueError(f"Unknown scenario {scenario!r}")
         state = start_interview(scenario, priority, background)
@@ -708,9 +673,7 @@ class InterviewService:
 
     def decide(self, interview_id: str, approve: bool, note: str = "", *, owner: str = "",
                reviewer: str = "") -> dict:
-        """Only while waiting_for_preparer (else InterviewClosed). Appends {"decision", "note", "at"} to history,
-        plus "by" when a preparer is signed in.
-        """
+        """Record the preparer's decision (only while waiting_for_preparer)."""
         def change(interview: Interview):
             state = interview.state
             if state.status != "waiting_for_preparer":
@@ -724,7 +687,7 @@ class InterviewService:
         return self._update(interview_id, owner, change)
 
     def add_note(self, interview_id: str, note: str, *, owner: str = "") -> list[str]:
-        """Record something else the client said; its trigger words move matching questions forward."""
+        """Save something else the client said; trigger words move related questions up."""
         def change(interview: Interview):
             state = interview.state
             if state.status != "in_progress":

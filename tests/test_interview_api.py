@@ -28,13 +28,11 @@ class InterviewApiTests(unittest.TestCase):
         self.addCleanup(self.client.__exit__, None, None, None)
 
     def test_page_and_playbooks(self):
-        """The interview page and the playbook list are served."""
         self.assertEqual(self.client.get("/interview").status_code, 200)
         ids = [p["id"] for p in self.client.get("/api/playbooks").json()["playbooks"]]
         self.assertIn("ca_retiree", ids)
 
     def test_v1_and_legacy_paths_reach_the_same_endpoints(self):
-        """/api/v1/... is the documented path; /api/... still works and sees the same data."""
         started = self.client.post("/api/v1/interviews", json={"scenario": "ca_w2_side_gig"})
         self.assertEqual(started.status_code, 200)
         iid = started.json()["state"]["interview_id"]
@@ -48,7 +46,6 @@ class InterviewApiTests(unittest.TestCase):
                          {"filing_status": "single"})
 
     def test_export_json_matches_the_review(self):
-        """Rules, model and 'not sure' answers, then submit: the export agrees with the review's stats."""
         app.state.interviews.normalizer = lambda fact, question, note: "12000"
         iid = self.client.post("/api/v1/interviews", json={"scenario": "ca_w2_side_gig"}).json()["state"]["interview_id"]
         for text in ["not sure", "yes", "about twelve thousand from tutoring"]:
@@ -89,7 +86,6 @@ class InterviewApiTests(unittest.TestCase):
         jsonschema.validate(exported, schema)
 
     def test_api_reference_lists_each_endpoint_once_under_v1(self):
-        """Local mode serves /docs; the schema has only /api/v1 paths (the /api aliases are hidden)."""
         self.assertEqual(self.client.get("/docs").status_code, 200)
         spec = self.client.get("/openapi.json").json()
         self.assertEqual(spec["info"], {"title": "Tax Intake Agent API", "version": "1.0.0"})
@@ -139,7 +135,6 @@ class InterviewApiTests(unittest.TestCase):
         self.assertEqual(self.client.post(path + "/submit").status_code, 409)
 
     def test_undo_endpoint(self):
-        """HTTP: undo takes back the last answer; 409 when there is nothing left to undo."""
         r = self.client.post("/api/interviews", json={"scenario": "ca_w2_side_gig"}).json()
         iid = r["state"]["interview_id"]
         self.client.post(f"/api/interviews/{iid}/answer", json={"answer": "single"})
@@ -201,7 +196,6 @@ class InterviewApiTests(unittest.TestCase):
         self.assertEqual([row["interview_id"] for row in rows], [second])
 
     def test_preparer_can_delete_any_interview(self):
-        """Another browser's interview: the preparer deletes it (204), then it is gone everywhere (404)."""
         other = TestClient(app)
         self.addCleanup(other.close)
         other.get("/interview")
@@ -215,20 +209,17 @@ class InterviewApiTests(unittest.TestCase):
         self.assertEqual(self.client.delete(review).status_code, 404)
 
     def test_errors(self):
-        """Unknown scenario / interview -> 404; blank answer -> 422."""
         self.assertEqual(self.client.post("/api/interviews", json={"scenario": "nope"}).status_code, 404)
         self.assertEqual(self.client.post("/api/interviews/nope/answer", json={"answer": "yes"}).status_code, 404)
         self.assertEqual(self.client.post("/api/interviews/nope/answer", json={"answer": "  "}).status_code, 422)
 
     def test_chat_returns_503_without_agent(self):
-        """Without a chat agent, /api/chat returns 503 while the interview API still works."""
         with patch("src.app.api.create_tax_agent", side_effect=RuntimeError("no key")):
             with TestClient(app) as client:
                 self.assertEqual(client.post("/api/chat", json={"message": "hi"}).status_code, 503)
                 self.assertEqual(client.get("/api/playbooks").status_code, 200)
 
     def test_start_intake_with_priority(self):
-        """POST /api/interviews accepts a priority list; a bad section is a 422."""
         r = self.client.post("/api/interviews", json={"scenario": "intake", "priority": ["side_gig"]})
         self.assertEqual(r.json()["output"]["fact"], "has_self_employment")
         bad = self.client.post("/api/interviews", json={"scenario": "intake", "priority": ["bogus"]})

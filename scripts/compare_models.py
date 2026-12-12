@@ -1,32 +1,4 @@
-"""
-compare_models.py: replay tests/cases under two model configurations and compare them.
-
-    python scripts/compare_models.py --a configs/openai.env --b configs/ollama.env
-    python scripts/compare_models.py --a configs/openai.env --b configs/ollama.env --json results.json
-    python scripts/compare_models.py --dry-run          # no model: checks the script itself runs
-
-Each config file holds the LLM_* settings of one provider (docs/llm-providers.md), for example:
-
-    LLM_BASE_URL=http://localhost:11434/v1
-    LLM_API_KEY=
-    LLM_EXTRACT_MODEL=qwen2.5:7b-instruct
-    LLM_TIMEOUT_SECONDS=60
-
-Only the config file is used: .env and the shell environment are ignored for LLM_* settings.
-
-What it measures. The case files answer in exact values ("yes", "35235", "single") that the rules read
-without a model. To make the model do the work, every answer a case gives is rephrased the way a
-client might say it ("Yes, I did.", "roughly $35,235", "single, I think"), with fixed wording so both
-configurations see the same text. Questions the case does not answer get the typical exact answer
-(as in tests/test_cases.py) and never reach the model.
-
-Per configuration it reports:
-    accuracy        rephrased answers the model read to the case's exact value (fallbacks count as wrong)
-    cases correct   cases whose escalation flags equal the expected set
-    model calls     calls made (the note reader; tax questions and documents are not exercised)
-    latency         mean and p95 seconds per model call
-    fallbacks       answers the model could not read; the exact value is then entered so the case goes on
-"""
+"""Replay tests/cases under two model configurations and compare them."""
 from __future__ import annotations
 
 import argparse
@@ -106,7 +78,7 @@ class Meter:
 
 
 def run_case(case: dict, normalizer, definition: dict) -> dict:
-    """One case start to summary; rephrased answers go through the normalizer."""
+    """Play one case from start to summary; reworded answers go through the note reader."""
     state = start_interview("intake", case.get("priority", []), case.get("background", ""))
     state, out = step(state, search=no_search)
     expected, fell_back = {}, set()
@@ -127,7 +99,7 @@ def run_case(case: dict, normalizer, definition: dict) -> dict:
             state, out = step(state, exact, search=no_search)
     else:
         raise RuntimeError(f"{case['name']}: interview did not finish in 300 turns")
-    # A fallback counts as wrong even though the exact value was then entered to finish the case.
+    # a fallback counts as wrong
     correct = sum(fact not in fell_back and state.facts.get(fact) == value for fact, value in expected.items())
     flags_ok = sorted(f["rule"] for f in out["flags"]) == sorted(case["expect"]["flags"])
     return {"answers": len(expected), "correct": correct, "fallbacks": len(fell_back), "flags_ok": flags_ok}
@@ -172,7 +144,7 @@ def chat_for(settings: LLMSettings):
 
 
 def dry_run_chat(cases_by_answer: dict):
-    """A stand-in model that reads every rephrased answer correctly, instantly. Tests the script, not a model."""
+    """Fake model that reads every reworded answer correctly (tests the script, not a model)."""
     def chat(system: str, user: str) -> dict:
         request = json.loads(user)
         return {"value": cases_by_answer.get((request["fact"], request["assistant_note"])), "reason": "dry run"}

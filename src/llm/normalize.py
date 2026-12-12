@@ -1,10 +1,4 @@
-"""
-normalize.py: let a model turn the assistant's free-text note into ONE plain value.
-
-The engine calls the normalizer only after the exact parser (engine.parse_value) has
-failed. The model's answer is only a proposal: parse_value() checks it again, so a
-wrong or invented value is rejected instead of being written into the interview state.
-"""
+"""Let a model turn the assistant's free-text note into ONE plain value."""
 from __future__ import annotations
 
 import json
@@ -23,24 +17,19 @@ Return JSON: {"value": "<string or null>", "reason": "<short reason>"}"""
 
 
 def unreadable_message(fact_name: str, reason: str) -> str:
-    """What the assistant sees when no model could read the note: the same text whatever the reason
-    (model down, timeout, daily limit, too many calls at once), always asking for the exact value."""
+    """Message shown when no model could read the note (same for any reason), asking for the exact value."""
     return f"{fact_name}: could not read the note automatically ({reason}); please enter the value directly"
 
 
 def make_normalizer(chat=None):
-    """None when no model is configured, so the engine runs rules-only.
-    `chat` replaces chat_json in tests (same (system, user) -> dict signature).
-    """
+    """Make the model note reader, or None when no model is set up (rules only)."""
     if chat is None:
         if not is_configured():
             return None
         chat = chat_json
 
     def normalizer(fact: dict, question: dict, note: str) -> str:
-        """One plain value for this fact as a string ("yes", "20000", "single").
-        ValueError (shown to the assistant) if the model is unavailable or the note does not answer.
-        """
+        """Turn the note into one plain value like "yes" or "20000"; ValueError if it can't."""
         user = json.dumps({
             "fact": fact["name"],
             "type": fact["type"],
@@ -62,10 +51,7 @@ def make_normalizer(chat=None):
 
 
 def make_fake_normalizer(delay: float):
-    """Load tests only (TAX_AGENT_FAKE_LLM_DELAY): stands in for the model with a fixed delay and no network.
-
-    Answers yes / the first option / 1000 / none by fact type, so a free-text answer always moves on.
-    """
+    """For load tests only: a fake note reader with a fixed delay and no network."""
     import time
 
     def normalizer(fact: dict, question: dict, note: str) -> str:

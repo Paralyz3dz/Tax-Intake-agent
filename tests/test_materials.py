@@ -1,10 +1,8 @@
-import json
-from pathlib import Path
 
 import pytest
 
 from src.db.queries import corpus_table, fetch_chunks, vector_search
-from src.rag.materials import canonicalize, clean, make_document, runin_heading, split_passage
+from src.rag.materials import canonicalize, clean, make_document, split_passage
 from src.workflow.engine import build_guide, load_scenario, start_interview
 
 

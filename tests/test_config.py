@@ -39,7 +39,6 @@ def test_new_llm_names_win_over_openai_names(monkeypatch):
 
 
 def test_local_server_needs_no_key(monkeypatch):
-    """Ollama / vLLM: an OpenAI-compatible base URL without a key is a working setup."""
     monkeypatch.setenv("LLM_BASE_URL", "http://localhost:11434/v1")
     s = config.llm_settings()
     assert s.configured and s.base_url == "http://localhost:11434/v1"
@@ -109,7 +108,6 @@ def test_limits_parse_and_reject_bad_numbers(monkeypatch):
 
 
 def test_chat_json_sends_base_url_and_extract_model(monkeypatch):
-    """client.py builds the SDK client from these settings (no network: the SDK is faked)."""
     import sys
     import types
     from src.llm import client

@@ -1,42 +1,4 @@
-"""
-config.py: the one place the web service reads its settings from the environment (.env).
-
-Values are read at call time, not import time, so tests and a restarted service see the
-current environment. Offline data scripts (src/rag, src/db loaders) keep their own settings.
-
-LLM provider (any OpenAI-compatible server: OpenAI, OpenRouter, DeepSeek, Azure, Ollama, vLLM)
-    LLM_API_KEY          falls back to OPENAI_API_KEY; may be empty when LLM_BASE_URL is local
-    LLM_BASE_URL         falls back to OPENAI_BASE_URL; empty = api.openai.com
-    LLM_MODEL            falls back to OPENAI_MODEL, default gpt-4o-mini (chat agent)
-    LLM_EXTRACT_MODEL    falls back to OPENAI_EXTRACT_MODEL, then LLM_MODEL (JSON calls)
-    LLM_TEMPERATURE      falls back to OPENAI_TEMPERATURE, default 0.5 (chat agent only)
-    LLM_TIMEOUT_SECONDS  seconds per model call before it counts as failed (default 30); a failed
-                         call falls back to rules only, never an error page
-    See docs/llm-providers.md for OpenAI, Ollama and vLLM, and where the data goes.
-
-Web service
-    TAX_AGENT_MODE                           local (default: no sign-in, for your own machine)
-                                             | public (sign-in required, see src/app/auth.py)
-    TAX_AGENT_PREPARERS                      "name:hash,name2:hash2" (python -m src.app.auth hash)
-    TAX_AGENT_INVITE_CODES                   "code1,code2" for the client pages
-    TAX_AGENT_SESSION_SECRET                 signs sign-in cookies (python -m src.app.auth secret)
-    TAX_AGENT_LLM_CALLS_PER_VISITOR          model calls per visitor per day (default 200)
-    TAX_AGENT_LLM_CALLS_PER_DAY              model calls for the whole site per day (default 2000)
-    TAX_AGENT_RETENTION_DAYS                 delete interviews not updated for this many days (0 = keep)
-    TAX_AGENT_LLM / TAX_AGENT_RETRIEVAL      on | off
-    TAX_AGENT_INTERVIEW_DB_PATH              SQLite file (default logs/interviews.sqlite3)
-    TAX_AGENT_INTERVIEW_DATABASE_URL         PostgreSQL instead of SQLite
-    TAX_AGENT_GUIDE_EVIDENCE                 prebuilt guide passages
-                                             (default data/processed/guide_evidence.json)
-    LLM_MAX_CONCURRENCY                      model calls in flight at once, all interviews together (default 8)
-    LLM_QUEUE_TIMEOUT_SECONDS                seconds a call waits for a free slot before falling back to
-                                             rules only, like a spent budget (default 10)
-    TAX_AGENT_THREAD_POOL_SIZE               threads for request handlers (default 40)
-    TAX_AGENT_STAGING_DIR                    staged upload answers, shared by all workers
-                                             (default: "staged" next to the SQLite file, e.g. /data/staged)
-    TAX_AGENT_FAKE_LLM_DELAY                 load tests only: seconds a fake note reader sleeps instead
-                                             of calling a model (scripts/load_test.py); ignored in public mode
-"""
+"""The one place the web service reads its settings from the environment (.env)."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -100,7 +62,7 @@ class LLMSettings:
 
     @property
     def provider(self) -> str:
-        """"openai" for api.openai.com (no base URL), "custom" for any other server. Safe to show: no URL or key."""
+        """"openai" for api.openai.com, "custom" for anything else (never shows the URL or key)."""
         if not self.base_url or self.base_url.rstrip("/").startswith("https://api.openai.com"):
             return "openai"
         return "custom"

@@ -25,11 +25,7 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s \
   CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4)"
 
-# Worker processes: WEB_CONCURRENCY (default 1). More than one is safe: chat sessions, model-call
-# counters and sign-in failures are in the interview database, and staged uploads in /data/staged, so
-# every worker sees the same ones (docs/perf.md). SQLite allows one writer at a time; it waits up to
-# 10 s for a busy file, so for many workers prefer TAX_AGENT_INTERVIEW_DATABASE_URL (PostgreSQL).
-# --proxy-headers: behind Caddy the app sees https (secure cookies) and the visitor's real IP address.
-# exec keeps uvicorn as PID 1, so docker stop reaches it directly.
+# WEB_CONCURRENCY workers share state through the database (docs/perf.md).
+# --proxy-headers: behind Caddy the app sees https and the visitor's real IP.
 ENV WEB_CONCURRENCY=1
 CMD ["sh", "-c", "exec uvicorn src.app.api:app --host 0.0.0.0 --port 8000 --workers \"${WEB_CONCURRENCY:-1}\" --proxy-headers --forwarded-allow-ips '*'"]

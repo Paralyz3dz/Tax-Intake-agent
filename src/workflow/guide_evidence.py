@@ -1,17 +1,4 @@
-"""
-guide_evidence.py: official passages for every interview question, retrieved once ahead of time.
-
-A question's retrieval_query, wording and why_ask come from the playbook, never from the client,
-so the passages a guide shows are the same in every interview. Retrieving them live costs an
-embedding (Ollama), a database search and a model rerank per question per visitor; building them
-once here means the web service needs none of that to show the passages.
-
-    python -m src.workflow.guide_evidence build      # needs DATABASE_URL, Ollama, the LLM key
-    python -m src.workflow.guide_evidence check      # how many questions the file covers
-
-Entries are keyed by fingerprint(question). When a playbook question is edited, its fingerprint
-changes, lookup() misses, and the service falls back to live retrieval until the file is rebuilt.
-"""
+"""Official passages for every interview question, retrieved once ahead of time."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -48,9 +35,7 @@ def all_questions(scenarios: list[str]) -> list[dict]:
 
 
 def build(scenarios: list[str], search, meta: dict | None = None) -> dict:
-    """Retrieve passages for every question; a failed question is listed, not fatal.
-    A rerank_fallback result (unranked candidates) counts as failed, so it is never frozen into the file.
-    """
+    """Retrieve passages for every question; failures are listed (not fatal) and unranked results count as failed."""
     entries, failures = {}, []
     questions = all_questions(scenarios)
     for i, q in enumerate(questions, 1):

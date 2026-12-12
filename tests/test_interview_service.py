@@ -103,13 +103,11 @@ def test_tax_question_keeps_evidence_when_follow_up_retrieval_fails():
 
 
 def test_playbooks_are_listed():
-    """All playbook folders are offered as scenarios."""
     ids = [p["id"] for p in list_playbooks()]
     assert {"ca_w2_side_gig", "ca_w2_family", "ca_retiree", "ca_rental"} <= set(ids)
 
 
 def test_full_interview_then_preparer_approves():
-    """Service: start, invalid answer, answers to the summary; closed interviews reject answers; the preparer can decide once."""
     svc = InterviewService(search=no_search)
     r = svc.start("ca_w2_side_gig")
     iid = r["state"]["interview_id"]
@@ -135,7 +133,6 @@ def test_full_interview_then_preparer_approves():
 
 
 def test_unknown_ids_and_scenarios():
-    """Unknown interview ids and unknown scenarios raise errors."""
     svc = InterviewService(search=no_search)
     with pytest.raises(InterviewNotFound):
         svc.answer("nope", "yes")
@@ -144,7 +141,6 @@ def test_unknown_ids_and_scenarios():
 
 
 def test_search_results_are_cached():
-    """Showing the same question again does not run retrieval a second time."""
     calls = []
     def counting(q):
         """Stub search that records each query it receives."""
@@ -182,7 +178,6 @@ def fake_chat(value, reason="ok"):
 
 
 def test_free_text_is_read_by_model_and_validated():
-    """A free-text note is turned into a valid value by the model."""
     svc = InterviewService(search=no_search, normalizer=make_normalizer(chat=fake_chat("married_joint")))
     iid = svc.start("ca_w2_side_gig")["state"]["interview_id"]
     r = svc.answer(iid, "she's married and they file together")
@@ -191,7 +186,6 @@ def test_free_text_is_read_by_model_and_validated():
 
 
 def test_exact_answers_never_call_the_model():
-    """Exact answers are parsed by rules; the model is never called."""
     def must_not_run(system, user):
         """Stub model that fails the test if it is ever called."""
         raise AssertionError("model called for an exact answer")
@@ -201,7 +195,6 @@ def test_exact_answers_never_call_the_model():
 
 
 def test_invalid_model_output_is_rejected():
-    """A model proposal outside the allowed options is rejected; no fact is written."""
     svc = InterviewService(search=no_search, normalizer=make_normalizer(chat=fake_chat("divorced")))
     iid = svc.start("ca_w2_side_gig")["state"]["interview_id"]
     r = svc.answer(iid, "it's complicated")
@@ -210,7 +203,6 @@ def test_invalid_model_output_is_rejected():
 
 
 def test_model_says_unclear():
-    """When the model says the note is unclear, the assistant sees its reason as an error."""
     svc = InterviewService(search=no_search, normalizer=make_normalizer(chat=fake_chat(None, "note is about rent")))
     iid = svc.start("ca_w2_side_gig")["state"]["interview_id"]
     r = svc.answer(iid, "they pay rent")
@@ -218,14 +210,12 @@ def test_model_says_unclear():
 
 
 def test_no_api_key_means_no_normalizer(monkeypatch):
-    """Without an API key there is no normalizer (rules only)."""
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.setattr("src.llm.normalize.is_configured", lambda: False)
     assert make_normalizer() is None
 
 
 def test_intake_with_priority_from_the_service():
-    """The service lists the intake with its sections and starts it with a priority."""
     intake = [p for p in list_playbooks() if p["id"] == "intake"][0]
     assert any(s["id"] == "side_gig" for s in intake["sections"])
     svc = InterviewService(search=no_search)
@@ -345,7 +335,6 @@ def test_deleted_interview_stays_deleted_after_restart_and_stale_write(tmp_path)
 
 
 def test_unsure_answer_is_recorded_without_asking_the_model():
-    """Web flow: '不确定' is never classified by the tax-question model; it becomes a follow-up."""
     def tax_chat(system, user):
         raise AssertionError("the model must not see an unsure answer")
 
@@ -358,7 +347,6 @@ def test_unsure_answer_is_recorded_without_asking_the_model():
 
 
 def test_service_undo_shows_the_question_again():
-    """undo(): the last answer is taken back and saved; nothing left to undo -> InterviewClosed."""
     svc = InterviewService(search=no_search)
     iid = svc.start("ca_w2_side_gig")["state"]["interview_id"]
     svc.answer(iid, "single")
@@ -370,7 +358,6 @@ def test_service_undo_shows_the_question_again():
 
 
 def test_review_stats_counts_who_read_each_answer():
-    """review_stats(): answers counted by reader; tax_qa ignored; client time from start to submit."""
     history = [
         {"question_id": "q1", "answer_text": "single", "parsed_by": "rules"},
         {"question_id": "q2", "answer_text": "about 3000 from tutoring", "parsed_by": "model"},
@@ -384,7 +371,7 @@ def test_review_stats_counts_who_read_each_answer():
 
 
 def _service_with_staged_upload(owner):
-    """A service holding one staged upload (as stage_documents leaves it) attached to a new interview."""
+    """Service with one staged upload attached to a new interview."""
     svc = InterviewService(search=no_search)
     svc._documents["doc-1"] = StagedDocument(owner, "ca_w2_side_gig", "w2-fictional.pdf",
                                              {"filing_status": "single"}, time() + 3600)
@@ -393,7 +380,6 @@ def _service_with_staged_upload(owner):
 
 
 def test_client_delete_removes_the_interview_and_its_staged_uploads(caplog):
-    """Only the owner can delete; the staged upload goes too; the audit line names id and actor, no answers."""
     svc, iid = _service_with_staged_upload("browser-a")
     svc.answer(iid, "yes", owner="browser-a")
     with pytest.raises(InterviewNotFound):

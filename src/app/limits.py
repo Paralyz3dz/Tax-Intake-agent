@@ -1,20 +1,4 @@
-"""
-limits.py: a daily cap on model calls, per visitor and for the whole site.
-
-DailyBudget.charge is installed as the call guard of src/llm/client.py, so it runs before
-every model call the web service makes: chat_json() (note reader, tax questions, document
-reading, listwise reranking in live retrieval) and the chat agent's model. Past either cap it
-raises LLMUnavailable, which every caller already handles by falling back (rules-only answers,
-unranked retrieval), so a spent budget never breaks an interview.
-
-Who the visitor is comes from current_visitor, which api.py sets per request (the browser's
-interview cookie, or its IP address).
-
-Where the counters live:
-    web service   SharedDailyBudget, in the interview database (src/db/shared_state.py), so every
-                  worker process counts against the same caps and a restart keeps the count
-    MCP server    DailyBudget in its own memory, as before: its own count, same limits
-"""
+"""A daily cap on model calls, per visitor and for the whole site."""
 from __future__ import annotations
 
 from contextvars import ContextVar
@@ -50,7 +34,7 @@ class DailyBudget:
             return self._total < self.per_day and self._by_visitor.get(visitor, 0) < self.per_visitor
 
     def take(self, visitor: str) -> bool:
-        """Count one call for visitor; False (and nothing counted) if either cap is reached."""
+        """Count one call for the visitor; returns False (and counts nothing) if a cap is hit."""
         with self._lock:
             self._roll_day()
             used = self._by_visitor.get(visitor, 0)
@@ -106,11 +90,7 @@ def use_shared_budget(shared) -> SharedDailyBudget:
 
 
 def get_budget() -> DailyBudget | SharedDailyBudget:
-    """This process's budget, created from settings on first use.
-
-    In the web app it is shared by the interview service and the chat page. The MCP server
-    runs in its own process and so has its own budget with the same limits.
-    """
+    """This process's budget, created from settings on first use."""
     global _budget
     with _budget_lock:
         if _budget is None:

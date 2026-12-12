@@ -1,20 +1,4 @@
-"""
-retrieval_report.py: check the knowledge base against the playbook quickly, without a model or a chat.
-
-    python -m src.workflow.retrieval_report                      every question's retrieval_query, once
-    python -m src.workflow.retrieval_report --case baseline_w2_only
-                                                                 replay one fictional case (tests/cases/)
-    python -m src.workflow.retrieval_report --all-cases          replay every case
-    add  --out report.md                                         also write the report to a file
-
-For each question it runs the same retrieval as the interview (top 5 passages) and compares the
-documents returned with the question's `source` (engine.check_references). The report lists, per
-source document, how many of its questions found it (hit@5), the questions that missed and what came
-back instead, and the documents that were never returned: the knowledge base gaps to fix first.
-
-Needs the database and Ollama (src/rag/retriever.py), like the web page with TAX_AGENT_RETRIEVAL=on.
-Uses fictional cases only; nothing is saved to the interview store.
-"""
+"""Check the knowledge base against the playbook quickly, without a model or a chat."""
 from __future__ import annotations
 
 import argparse
@@ -68,7 +52,7 @@ def default_answer(question: dict) -> str:
 
 
 def replay_case(path: Path, search) -> list[dict]:
-    """Play a fictional case to the summary with real retrieval; one row per question asked."""
+    """Play a fictional case to the summary with real retrieval; one row per question."""
     case = json.loads(path.read_text(encoding="utf-8"))
     _, questions = load_scenario(INTAKE)
     by_id = {q["id"]: q for q in questions}

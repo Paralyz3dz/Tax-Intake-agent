@@ -1,8 +1,4 @@
-"""Precomputed guide passages (src/workflow/guide_evidence.py).
-
-A question's retrieval query comes from the playbook, never from the client, so its passages
-are the same for every interview: they are retrieved once at build time and served from a file.
-"""
+"""Precomputed guide passages (src/workflow/guide_evidence.py)."""
 from src.app.interviews import InterviewService
 from src.workflow import guide_evidence
 from src.workflow.engine import load_scenario

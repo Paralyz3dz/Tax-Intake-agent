@@ -1,14 +1,4 @@
-"""
-load_chunks.py: sync Pub 17 chunks + table rows from data/processed/ into the database.
-Safe to run again after re-chunking:
-  - new chunks are inserted, changed chunks updated
-  - a chunk whose text changed loses its embedding (it must be recomputed)
-  - chunks that no longer exist are deleted
-
-Usage (from the tax-agent folder)
-  python src/rag/chunk_pub17.py      # first, to create the JSON files
-  python -m src.db.load_chunks
-"""
+"""Sync Pub 17 chunks + table rows from data/processed/ into the database."""
 import hashlib
 import json
 

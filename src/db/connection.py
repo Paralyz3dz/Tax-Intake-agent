@@ -1,7 +1,4 @@
-"""
-connection.py: one place to open a database connection.
-Reads DATABASE_URL from .env (never from code, never committed).
-"""
+"""Open a database connection using DATABASE_URL from .env."""
 import os
 from pathlib import Path
 
@@ -13,7 +10,7 @@ load_dotenv(ROOT / ".env")
 
 
 def get_conn(register_vectors=False):
-    """register_vectors=True: numpy arrays can be passed as pgvector values (embeddings, vector search)."""
+    """register_vectors=True lets numpy arrays be used as pgvector values."""
     url = os.environ.get("DATABASE_URL")
     if not url:
         raise RuntimeError("DATABASE_URL is not set: copy .env.example to .env and fill it in.")

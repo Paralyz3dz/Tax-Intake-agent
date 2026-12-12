@@ -1,11 +1,10 @@
-"""Workflow engine and playbooks: conditions, question order, review, parsing, step, references."""
+"""Engine and playbook tests: conditions, question order, review, parsing, step, references."""
 import pytest
 
 from src.workflow.engine import load_scenario
 
 
 def test_scenario_files_load():
-    """Both playbook files load, and every question refers to a defined fact."""
     definition, questions = load_scenario("ca_w2_side_gig")
     fact_names = {f["name"] for f in definition["facts"]}
     assert "has_side_income" in fact_names
@@ -13,7 +12,6 @@ def test_scenario_files_load():
 
 
 def test_check_conditions():
-    """check(): no conditions -> True; matching value -> True; unknown fact -> False."""
     from src.workflow.conditions import check
     assert check(None, {}) is True
     assert check([{"fact": "has_side_income", "equals": True}], {"has_side_income": True}) is True
@@ -21,14 +19,12 @@ def test_check_conditions():
 
 
 def test_first_question_is_filing_status():
-    """A new interview starts with the first fact in scenario.json."""
     from src.workflow.engine import next_question, start_interview
     state = start_interview("ca_w2_side_gig")
     assert next_question(state)["fact"] == "filing_status"
 
 
 def test_side_income_asked_only_after_yes():
-    """A follow-up question appears only after its ask_when condition holds."""
     from src.workflow.engine import next_question, start_interview
     state = start_interview("ca_w2_side_gig")
     state.facts.update({"filing_status": "single", "age_65_or_older": False,
@@ -38,7 +34,6 @@ def test_side_income_asked_only_after_yes():
 
 
 def test_review_adds_escalation_flag_once():
-    """A matching escalation rule adds one flag with a reason, even if review runs twice."""
     from src.workflow.engine import review, start_interview
     state = start_interview("ca_w2_side_gig")
     state.facts.update({"has_side_income": True, "has_employees": True})
@@ -49,7 +44,6 @@ def test_review_adds_escalation_flag_once():
 
 
 def test_review_no_flags_for_simple_client():
-    """A simple client triggers no flags, and a 'no' answer needs no documents."""
     from src.workflow.engine import review, start_interview
     state = start_interview("ca_w2_side_gig")
     state.facts.update({"filing_status": "single", "ca_resident_full_year": True,
@@ -60,7 +54,6 @@ def test_review_no_flags_for_simple_client():
 
 
 def test_review_collects_docs_without_duplicates():
-    """Required documents of answered questions are collected once."""
     from src.workflow.engine import review, start_interview
     state = start_interview("ca_w2_side_gig")
     state.facts.update({"has_side_income": True, "side_income": 12000})
@@ -69,8 +62,19 @@ def test_review_collects_docs_without_duplicates():
     assert state.missing_docs == ["1099-NEC", "1099-K", "income records"]
 
 
+@pytest.mark.parametrize("text", ["inf", "Infinity", "nan", "NaN", "1e400", "100000001", "1e15"])
+def test_money_rejects_values_json_cannot_hold_or_no_client_has(text):
+    from src.workflow.engine import parse_value
+    with pytest.raises(ValueError):
+        parse_value({"name": "side_income", "type": "money"}, text)
+
+
+def test_money_accepts_up_to_the_limit():
+    from src.workflow.engine import MAX_MONEY, parse_value
+    assert parse_value({"name": "x", "type": "money"}, "$100,000,000") == MAX_MONEY == 100_000_000
+
+
 def test_parse_value_by_type():
-    """parse_value converts bool / money / enum / list answers and rejects invalid ones."""
     from src.workflow.engine import parse_value
     assert parse_value({"name": "x", "type": "bool"}, " Yes ") is True
     assert parse_value({"name": "x", "type": "bool"}, "no") is False
@@ -91,7 +95,6 @@ def test_parse_value_by_type():
 
 
 def test_step_runs_a_full_interview():
-    """step(): first question, an invalid answer re-shows the question, then on to the summary."""
     from src.workflow.engine import start_interview, step
     stub = lambda q: {"matches": [{"citation": "Pub 17 (stub)", "text": "passage"}]}
     state = start_interview("ca_w2_side_gig")
@@ -116,7 +119,6 @@ def test_step_runs_a_full_interview():
 
 
 def test_guide_survives_retrieval_failure():
-    """If retrieval fails, the guide is still returned without citations."""
     from src.workflow.engine import build_guide, next_question, start_interview
     def broken(q):
         """Stub search that fails like a stopped database."""
@@ -126,7 +128,6 @@ def test_guide_survives_retrieval_failure():
     assert guide["citations"] == [] and "ConnectionError" in guide["retrieval_error"]
 
 
-import json as _json
 from pathlib import Path as _Path
 
 PLAYBOOK_DIR = _Path(__file__).resolve().parents[1] / "playbooks"
@@ -137,7 +138,7 @@ SAMPLE_ANSWER = {"bool": "yes", "money": "1000", "list": "1099-NEC"}
 
 
 def _validate(name):
-    """Structure check for one playbook: fact types, enum options, references to facts, unique ids."""
+    """Check one playbook's structure: fact types, enum options, fact references, unique ids."""
     from src.workflow.engine import load_scenario
     definition, questions = load_scenario(name)
     names = [f["name"] for f in definition["facts"]]
@@ -162,7 +163,7 @@ def _validate(name):
 
 
 def _run_all_yes(name):
-    """Run a whole interview with a sample answer per fact type; return (state, summary)."""
+    """Run a whole interview with a sample answer per fact type; returns (state, summary)."""
     from src.workflow.engine import load_scenario, start_interview, step
     definition, _ = load_scenario(name)
     kinds = {f["name"]: f for f in definition["facts"]}
@@ -179,14 +180,12 @@ def _run_all_yes(name):
 
 
 def test_every_playbook_is_valid():
-    """Every playbook folder passes the structure check."""
     assert len(ALL_PLAYBOOKS) >= 4
     for name in ALL_PLAYBOOKS:
         _validate(name)
 
 
 def test_every_playbook_runs_to_summary():
-    """Every playbook can be run to a summary; the new playbooks cover all required facts (ca_w2_side_gig still has gaps)."""
     for name in ALL_PLAYBOOKS:
         state, out = _run_all_yes(name)
         assert out["status"] == "waiting_for_preparer"
@@ -195,7 +194,6 @@ def test_every_playbook_runs_to_summary():
 
 
 def test_retiree_early_distribution_is_escalated():
-    """Retiree: a distribution before 59 1/2 raises only the early_distribution flag."""
     from src.workflow.engine import start_interview, step
     stub = lambda q: {"matches": []}
     state = start_interview("ca_retiree")
@@ -214,7 +212,6 @@ PUB17 = lambda q: {"matches": [{"citation": "IRS Pub 17 (2025), 'Filing Status',
 
 
 def test_references_marked_by_what_retrieval_found():
-    """Playbook references are marked retrieved=True when that document appears in the passages, else False."""
     from src.workflow.engine import _doc_key, build_guide, next_question, start_interview
     assert _doc_key("IRS Pub 17, Chapter 2") == _doc_key("IRS Pub 17 (2025), 'Filing Status', p. 23")
     state = start_interview("ca_w2_side_gig")
@@ -227,7 +224,6 @@ def test_references_marked_by_what_retrieval_found():
 
 
 def test_summary_only_claims_retrieved_citations():
-    """The summary lists only citations retrieval returned; references never returned are reported as knowledge-base gaps."""
     from src.workflow.engine import start_interview, step
     state = start_interview("ca_w2_side_gig")
     state, out = step(state, search=PUB17)
@@ -242,7 +238,6 @@ def test_summary_only_claims_retrieved_citations():
 
 
 def test_references_unchecked_when_retrieval_is_down():
-    """With retrieval down, references are 'unchecked', not 'missing'."""
     from src.workflow.engine import start_interview, step
     def down(q):
         """Stub search that fails like a stopped database."""
@@ -257,7 +252,6 @@ def test_references_unchecked_when_retrieval_is_down():
 
 
 def test_intake_composes_modules_with_base_first():
-    """The modular intake starts with base_intake and lists base parts and topic modules as sections."""
     from src.workflow.engine import load_scenario, sections
     definition, questions = load_scenario("intake")
     assert definition["facts"][0]["module"] == "base_intake"
@@ -268,14 +262,12 @@ def test_intake_composes_modules_with_base_first():
 
 
 def test_no_priority_follows_playbook_order():
-    """Without a priority the first question is the first base_intake fact."""
     from src.workflow.engine import load_scenario, next_question, start_interview
     definition, _ = load_scenario("intake")
     assert next_question(start_interview("intake"))["fact"] == definition["facts"][0]["name"]
 
 
 def test_priority_section_is_asked_first():
-    """A prioritized base part comes first; the rest keeps its order afterwards."""
     from src.workflow.engine import next_question, start_interview, step
     state = start_interview("intake", ["expenses"])
     q = next_question(state)
@@ -286,7 +278,6 @@ def test_priority_section_is_asked_first():
 
 
 def test_priority_module_starts_with_its_gate_question():
-    """Choosing a topic module asks the base question that switches it on first."""
     from src.workflow.engine import next_question, start_interview
     for module, gate in [("side_gig", "has_self_employment"), ("family", "has_dependents"),
                          ("retiree", "has_retirement_income"), ("rental", "owns_rental")]:
@@ -294,7 +285,6 @@ def test_priority_module_starts_with_its_gate_question():
 
 
 def test_module_facts_wait_for_their_gate():
-    """A topic module's facts are not askable until its activate_when holds."""
     from src.workflow.conditions import check
     from src.workflow.engine import load_scenario
     definition, _ = load_scenario("intake")
@@ -304,7 +294,6 @@ def test_module_facts_wait_for_their_gate():
 
 
 def test_unknown_priority_is_rejected():
-    """Priority ids must be real sections."""
     from src.workflow.engine import start_interview
     try:
         start_interview("intake", ["not_a_section"])
@@ -314,7 +303,6 @@ def test_unknown_priority_is_rejected():
 
 
 def test_reminders_appear_in_summary():
-    """A reminder whose condition holds is listed in the summary."""
     from src.workflow.engine import start_interview, summarize
     state = start_interview("intake")
     state.facts["made_donations"] = True
@@ -323,7 +311,6 @@ def test_reminders_appear_in_summary():
 
 
 def test_modules_are_consistent():
-    """Every module fact has a question; every condition, trigger and reminder names a real fact."""
     from src.workflow.engine import load_scenario
     definition, questions = load_scenario("intake")
     names = [f["name"] for f in definition["facts"]]
@@ -349,7 +336,6 @@ def test_modules_are_consistent():
 
 
 def test_side_gig_flow_with_priority():
-    """Assistant unsure about self-employment: gate first, then the side-gig questions."""
     from src.workflow.engine import start_interview, step
     stub = lambda q: {"matches": []}
     state = start_interview("intake", ["side_gig"])
@@ -361,7 +347,6 @@ def test_side_gig_flow_with_priority():
 
 
 def test_side_gig_escalations_and_reminders():
-    """Hobby selling, actual car costs and no records produce flags and reminders."""
     from src.workflow.engine import review, start_interview, summarize
     state = start_interview("intake")
     state.facts.update({"has_self_employment": True, "sells_online": True, "selling_for_profit": False,
@@ -375,7 +360,6 @@ def test_side_gig_escalations_and_reminders():
 
 
 def test_background_triggers_reorder_in_mention_order():
-    """Trigger words in the background note move their follow-ups up, in the order mentioned."""
     from src.workflow.engine import start_interview, step
     stub = lambda q: {"matches": []}
     state = start_interview("intake", [], "two kids at home, and she travels for her Etsy shop")
@@ -387,7 +371,6 @@ def test_background_triggers_reorder_in_mention_order():
 
 
 def test_trigger_word_in_an_answer():
-    """A trigger word typed in an answer note asks its follow-up next."""
     from src.workflow.engine import start_interview, step
     stub = lambda q: {"matches": []}
     from src.llm.normalize import make_normalizer
@@ -399,7 +382,6 @@ def test_trigger_word_in_an_answer():
 
 
 def test_module_gates_open_their_modules():
-    """Yes to a base gate question opens that module; no keeps it closed."""
     from src.workflow.engine import next_question, start_interview
     for gate, module in [("has_dependents", "family"), ("has_retirement_income", "retiree"), ("owns_rental", "rental")]:
         state = start_interview("intake", [module])
@@ -410,7 +392,6 @@ def test_module_gates_open_their_modules():
 
 
 def test_button_answers_do_not_trigger():
-    """An exact answer such as the option 'business_miles' never fires the 'miles' trigger."""
     from src.workflow.engine import start_interview, step
     stub = lambda q: {"matches": []}
     state = start_interview("intake", ["side_gig"])
@@ -439,10 +420,9 @@ def test_guide_uses_all_five_passages_and_recognizes_sources_after_rank_three():
     assert state.evidence[question["id"]]["citations"] == [m["citation"] for m in matches[:5]]
 
 
-# ---------- "不确定" answers and undo (feat/unsure-and-undo) ----------
+# "not sure" answers and undo
 
 def test_unsure_answer_moves_on_to_the_next_question():
-    """'不确定' is accepted (no error): the interview moves on instead of repeating the question."""
     from src.workflow.engine import start_interview, step
     stub = lambda q: {"matches": []}
     state = start_interview("ca_w2_side_gig")
@@ -456,7 +436,6 @@ def test_unsure_answer_moves_on_to_the_next_question():
 
 
 def test_unsure_parent_skips_follow_ups_and_is_not_asked_again():
-    """'不知道' to a parent question: its follow-ups never come, and it is not asked again."""
     from src.workflow.engine import load_scenario, start_interview, step
     definition, _ = load_scenario("ca_w2_side_gig")
     kinds = {f["name"]: f for f in definition["facts"]}
@@ -480,7 +459,6 @@ def test_unsure_parent_skips_follow_ups_and_is_not_asked_again():
 
 
 def test_unsure_answer_becomes_a_follow_up_for_the_preparer():
-    """The summary lists '不确定' facts for the preparer, not as 'not yet covered'."""
     from src.workflow.engine import load_scenario, start_interview, step, summarize
     _, questions = load_scenario("ca_w2_side_gig")
     q = next(q for q in questions if q["fact"] == "filing_status")
@@ -498,7 +476,6 @@ def test_unsure_answer_becomes_a_follow_up_for_the_preparer():
 
 
 def test_unsure_answer_is_never_sent_to_the_model():
-    """Privacy: a '不确定' answer is handled by rules and never reaches the normalizer (LLM)."""
     from src.workflow.engine import start_interview, step
     sent = []
 
@@ -515,7 +492,6 @@ def test_unsure_answer_is_never_sent_to_the_model():
 
 
 def test_interview_saved_before_unsure_existed_still_loads():
-    """A State saved without the 'unsure' field (older database rows) loads with unsure = []."""
     from src.workflow.state import State
     old = State("ca_w2_side_gig").to_dict()
     del old["unsure"]
@@ -523,7 +499,6 @@ def test_interview_saved_before_unsure_existed_still_loads():
 
 
 def test_undo_brings_back_the_previous_question():
-    """undo(): the last answer is removed, its fact is unknown again, and its question is shown again."""
     from src.workflow.engine import start_interview, step, undo
     stub = lambda q: {"matches": []}
     state = start_interview("ca_w2_side_gig")
@@ -541,7 +516,6 @@ def test_undo_brings_back_the_previous_question():
 
 
 def test_undo_recomputes_flags_and_documents():
-    """Flags caused only by the undone answer disappear; documents from earlier answers stay."""
     from src.workflow.engine import start_interview, step, undo
     stub = lambda q: {"matches": []}
     answers = {"filing_status": "single", "age_65_or_older": "no", "ca_resident_full_year": "yes",
@@ -563,7 +537,6 @@ def test_undo_recomputes_flags_and_documents():
 
 
 def test_undo_an_unsure_answer_asks_the_question_again():
-    """Undoing '不确定' removes it from the preparer's follow-ups and asks the question again."""
     from src.workflow.engine import start_interview, step, summarize, undo
     stub = lambda q: {"matches": []}
     state = start_interview("ca_w2_side_gig")
@@ -575,7 +548,6 @@ def test_undo_an_unsure_answer_asks_the_question_again():
 
 
 def test_undo_after_the_summary_but_not_after_submission():
-    """Before submitting, the last answer can be taken back; once submitted or decided it cannot."""
     from src.workflow.engine import start_interview, step, undo
     stub = lambda q: {"matches": []}
     state = start_interview("ca_w2_side_gig")
@@ -594,7 +566,6 @@ def test_undo_after_the_summary_but_not_after_submission():
 
 
 def test_undo_with_nothing_to_undo_raises():
-    """Before any answer there is nothing to take back."""
     from src.workflow.engine import start_interview, step, undo
     stub = lambda q: {"matches": []}
     state = start_interview("ca_w2_side_gig")

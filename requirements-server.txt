@@ -1,5 +1,4 @@
-# What the web service (src/app) and the MCP server need at runtime: the Docker image installs this.
-# requirements.txt adds the offline tools (PDF parsing, embedding, bge reranker / torch, streamlit).
+# Runtime of the web service and MCP server (the Docker image installs this).
 fastapi==0.165.0
 uvicorn==0.54.0
 python-multipart==0.0.34

@@ -1,5 +1,4 @@
-"""Public-site protections: sign-in (src/app/auth.py), the model-call cap (src/app/limits.py),
-data retention, and the access rules api.py applies when TAX_AGENT_MODE=public."""
+"""Public-site tests: sign-in, the model-call cap, data retention and access rules."""
 from datetime import datetime, timedelta, timezone
 import sys
 from types import SimpleNamespace
@@ -39,7 +38,6 @@ def test_password_hash_round_trip():
 
 
 def test_session_cookie_is_signed_and_expires():
-    """A cookie stops working when it expires, the secret changes, or its payload is edited."""
     s = settings()
     token = auth.sign(s, auth.Session("preparer", "alice"), now=1000)
     assert auth.session_from(s, token, now=1001) == auth.Session("preparer", "alice")
@@ -59,7 +57,6 @@ def test_removing_an_invite_code_or_account_signs_people_out():
 
 
 def test_public_mode_refuses_unsafe_settings():
-    """Public mode needs a long secret and an account; local mode needs neither."""
     auth.check_public_settings(settings())
     auth.check_public_settings(settings(public=False, preparers={}, session_secret=""))
     with pytest.raises(RuntimeError, match="SESSION_SECRET"):
@@ -79,7 +76,6 @@ def test_login_attempts_block_after_repeated_failures():
 
 
 def test_budget_caps_each_visitor_and_the_whole_site_and_resets_daily():
-    """Visitor a stops at its own cap of 2; c is refused by the site cap of 3; the next day resets."""
     now = [0.0]
     b = DailyBudget(per_visitor=2, per_day=3, clock=lambda: now[0])
     assert [b.take("a"), b.take("a"), b.take("a")] == [True, True, False]
@@ -100,7 +96,7 @@ def guard():
 
 @pytest.fixture
 def fake_openai(monkeypatch):
-    """A configured local model whose SDK is faked; returns the list of requests that were sent."""
+    """Fake local model SDK; returns the list of requests sent."""
     sent = []
 
     class FakeOpenAI:
@@ -117,7 +113,6 @@ def fake_openai(monkeypatch):
 
 
 def test_guard_refuses_calls_past_the_cap_before_anything_is_sent(guard, fake_openai):
-    """chat_json() asks the guard first: the refused call never reaches the provider."""
     guard(DailyBudget(per_visitor=1, per_day=10))
     token = limits.current_visitor.set("v1")
     try:
@@ -130,7 +125,6 @@ def test_guard_refuses_calls_past_the_cap_before_anything_is_sent(guard, fake_op
 
 
 def test_without_a_guard_calls_are_not_limited(fake_openai):
-    """Offline scripts (guide_evidence build) install no guard, so they are never refused."""
     set_call_guard(None)
     for _ in range(3):
         chat_json("sys", "user")
@@ -145,8 +139,6 @@ def test_allows_checks_without_counting():
 
 
 def test_listwise_rerank_is_counted(guard, fake_openai):
-    """Live retrieval's rerank goes through chat_json, so a spent budget refuses it too
-    (the retriever then falls back to unranked passages)."""
     from src.rag.listwise import rank_listwise
     guard(DailyBudget(per_visitor=0, per_day=0))
     matches = [{"chunk_id": "a", "text": "one"}, {"chunk_id": "b", "text": "two"}]
@@ -156,7 +148,6 @@ def test_listwise_rerank_is_counted(guard, fake_openai):
 
 
 def test_chat_agent_model_calls_are_counted(guard):
-    """The agent's model runs CallGuard before every call; past the cap the call is stopped."""
     from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
     from src.agent import CallGuard
     guard(DailyBudget(per_visitor=1, per_day=10))
@@ -178,7 +169,6 @@ def test_create_tax_agent_attaches_the_guard(monkeypatch):
 
 
 def test_spent_budget_falls_back_to_rules_instead_of_breaking_the_interview(guard, fake_openai):
-    """With no budget left, free text is refused but exact answers still move the interview on."""
     guard(DailyBudget(per_visitor=0, per_day=0))
     svc = InterviewService(search=lambda q: {"matches": []}, normalizer=make_normalizer(chat=chat_json))
     iid = svc.start("ca_w2_side_gig")["state"]["interview_id"]
@@ -189,7 +179,6 @@ def test_spent_budget_falls_back_to_rules_instead_of_breaking_the_interview(guar
 
 
 def test_retention_deletes_only_stale_interviews():
-    """Only the interview last updated 40 days ago is removed at 30 days; 0 days keeps everything."""
     svc = InterviewService(search=lambda q: {"matches": []})
     old = svc.start("ca_w2_side_gig")["state"]["interview_id"]
     new = svc.start("ca_w2_side_gig")["state"]["interview_id"]
@@ -203,8 +192,7 @@ def test_retention_deletes_only_stale_interviews():
 
 @pytest.fixture
 def site(monkeypatch):
-    """The app in public mode, with a fake chat agent, no retrieval or model,
-    and a fresh budget of 2 model calls per visitor."""
+    """The app in public mode with a fake chat agent, no retrieval or model, and 2 model calls per visitor."""
     monkeypatch.setattr("src.app.api.app_settings", lambda: settings())
     monkeypatch.setattr(limits, "_budget", DailyBudget(per_visitor=2, per_day=100))
     agent = MagicMock()
@@ -254,7 +242,6 @@ def test_preparer_decision_records_who_decided(site):
 
 
 def test_api_reference_is_hidden_from_everyone_but_preparers(site):
-    """Public mode: /docs and /openapi.json answer 404 until a preparer signs in."""
     for path in ("/docs", "/openapi.json", "/redoc"):
         assert site.get(path, follow_redirects=False).status_code == 404
     site.post("/api/v1/login", json={"invite_code": "demo-1"})
@@ -266,7 +253,6 @@ def test_api_reference_is_hidden_from_everyone_but_preparers(site):
 
 
 def test_v1_paths_get_the_same_sign_in_rules(site):
-    """The sign-in gate covers /api/v1 exactly as it covers /api."""
     assert site.post("/api/v1/interviews", json={"scenario": "ca_w2_side_gig"}).status_code == 401
     assert site.get("/api/v1/preparer/interviews").status_code == 401
     assert site.get("/api/v1/session").status_code == 200
@@ -276,7 +262,6 @@ def test_v1_paths_get_the_same_sign_in_rules(site):
 
 
 def test_only_preparers_can_export_an_interview(site):
-    """export.json: 401 signed out, 403 for a client (even the interview's own), 200 for a preparer."""
     site.post("/api/v1/login", json={"invite_code": "demo-1"})
     iid = site.post("/api/v1/interviews", json={"scenario": "ca_w2_side_gig"}).json()["state"]["interview_id"]
     path = f"/api/v1/preparer/interviews/{iid}/export.json"
@@ -311,7 +296,6 @@ def test_app_installs_the_guard_only_while_it_runs(monkeypatch):
 
 
 def test_chat_refuses_when_the_budget_is_already_spent(site):
-    """A spent budget answers 429 before the agent runs."""
     site.post("/api/login", json={"invite_code": "demo-1"})
     limits._budget.per_visitor = 0
     assert site.post("/api/chat", json={"message": "hi"}).status_code == 429
@@ -319,7 +303,6 @@ def test_chat_refuses_when_the_budget_is_already_spent(site):
 
 
 def test_chat_answers_429_when_the_budget_runs_out_mid_answer(site):
-    """The guard stops one of the agent's model calls: the turn ends with 429, not 502."""
     site.post("/api/login", json={"invite_code": "demo-1"})
     app.state.agent.invoke.side_effect = LLMUnavailable("daily model limit reached")
     assert site.post("/api/chat", json={"message": "hi"}).status_code == 429

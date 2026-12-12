@@ -15,14 +15,9 @@ CAPTION_SEARCH = 45
 FOOTER_TOP = 745          
 
 
-# ============================================================================
 # 1. Find tables on a page
-# ============================================================================
 def make_caption(heads):
-    """Build the caption from the 10pt words above a table.
-    Keep the label ("Table 1-1." / "Worksheet 3-1.") and the bold title after it;
-    stop at the first regular word after the title, which is the start of an
-    explanation such as "Use this table to ..." or "See chapter 3 ..."."""
+    """Build the caption from the 10pt words above a table."""
     heads = sorted(heads, key=lambda w: (round(w["top"]), w["x0"]))
     label = [w for w in heads if re.fullmatch(r"(Table|Worksheet|[\dA-Z]+(-\d+)?\.)", w["text"])
              and "Bold" not in w["fontname"]][:2]
@@ -62,9 +57,7 @@ def find_page_tables(page, words):
     return tables, drop
 
 
-# ============================================================================
 # 2. Clean the cells
-# ============================================================================
 def split_stacked_rows(raw_rows):
     out = []
     for row in raw_rows:
@@ -98,9 +91,7 @@ def tidy(text):
     return re.sub(r"[.*\s]+$", "", text)
 
 
-# ============================================================================
 # 3. Decide what kind of table it is
-# ============================================================================
 STEP_RE = re.compile(r"\d+[a-z]?\.\s*(Enter|Add|Subtract|Multiply|Divide|Is|Compare)", re.I)
 
 
@@ -119,9 +110,7 @@ def classify(table):
     return "table"
 
 
-# ============================================================================
 # 4. Turn each kind into text
-# ============================================================================
 def header_index(rows):
     
     for i, row in enumerate(rows):
@@ -195,9 +184,7 @@ def table_to_text(table):
     return kind, linearize_table(table["rows"])
 
 
-# ============================================================================
 # 5. Whole document
-# ============================================================================
 def page_words(page):
     return [w for w in page.extract_words(extra_attrs=["size", "fontname"])
             if 0 <= w["top"] < FOOTER_TOP]
@@ -226,9 +213,7 @@ def extract_tables(pdf_path, pages):
     return records
 
 
-# ============================================================================
 # Command line
-# ============================================================================
 def debug_pages(pdf_path, pages):
     for rec in extract_tables(pdf_path, pages):
         print(f"\n=== p{rec['pdf_page']}  [{rec['kind']}]  {rec['caption']!r}")

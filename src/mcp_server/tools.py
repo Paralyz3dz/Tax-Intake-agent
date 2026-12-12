@@ -1,21 +1,4 @@
-"""
-tools.py: the interview as MCP tools, in plain Python (no MCP import), so it is tested without the SDK.
-
-Who does what when an MCP host (Claude Desktop, Cursor, ...) drives the interview:
-    host model (the user's own subscription)  talks to the client, rephrases the question,
-                                              turns the reply into an answer in the expected format,
-                                              passes anything else the client said as client_note
-    this server (engine + playbook)           decides the next question, validates every answer
-                                              (parse_value), raises escalations, writes the summary
-
-The engine never trusts the host model: an answer it cannot parse comes back as an error and the
-question is asked again. Our own model note reader is switched off here (TAX_AGENT_LLM=off).
-Retrieval of official text follows TAX_AGENT_RETRIEVAL and can use OpenAI for Listwise ranking.
-
-Interviews are saved in the web server's interview store (src/db/interview_store.py) under the owner
-MCP_OWNER, so the preparer reviews them on the /preparer page. A copy of each finished
-summary is also written to TAX_AGENT_SUMMARY_DIR (default: <repo>/interview_summaries/).
-"""
+"""The interview as MCP tools in plain Python (no MCP import), so we can test it without the SDK."""
 from __future__ import annotations
 
 import json
@@ -49,11 +32,7 @@ _service: InterviewService | None = None
 
 
 def get_service() -> InterviewService:
-    """The process-wide interview service, built on first use with our own model reader turned off.
-
-    The daily budget is installed as the model call guard of this process too, so the Listwise
-    reranking in live retrieval counts against TAX_AGENT_LLM_CALLS_PER_DAY.
-    """
+    """Shared interview service, created on first use with our own model reader turned off."""
     global _service
     if _service is None:
         os.environ["TAX_AGENT_LLM"] = "off"
@@ -157,9 +136,7 @@ def lookup_official_text(query: str) -> dict:
 
 
 def draft_form_8843(interview_id: str) -> dict:
-    """No names, addresses, dates or passport numbers pass through the assistant: the client
-    types those on /form-8843, which builds the PDF.
-    """
+    """No personal details go through the assistant; the client types them on /form-8843."""
     try:
         state = get_service().get(interview_id, owner=MCP_OWNER)["state"]
     except InterviewNotFound:

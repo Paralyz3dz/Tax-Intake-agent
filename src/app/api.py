@@ -1,17 +1,4 @@
-"""
-api.py: FastAPI app.
-
-    /interview, /api/v1/interviews/...    guided interview (src/app/interviews.py); / redirects here
-    /api/v1/chat                          free-form tax Q&A (src/agent.py)
-    /preparer, /api/v1/preparer/...       preparer review of every interview (web and MCP)
-    /form-8843, .../forms/8843/...        Form 8843 draft from an interview (src/forms/f8843.py)
-    /login, /api/v1/login|logout|session  sign-in when TAX_AGENT_MODE=public (src/app/auth.py)
-    /healthz                              liveness and which optional parts are on
-    /docs, /openapi.json                  API reference (public mode: signed-in preparers only)
-
-Every JSON endpoint lives on `router`, served at /api/v1/... and, for older pages and scripts,
-at the same paths under /api/... (hidden from the API reference).
-"""
+"""FastAPI app."""
 import asyncio
 from contextlib import asynccontextmanager, suppress
 from hashlib import sha256
@@ -65,7 +52,7 @@ def interview_owner(request: Request, response: Response | None = None) -> str:
 
 
 def _encode_messages(messages: list) -> str:
-    """Chat history as JSON: user turns stay plain dicts, agent messages keep their LangChain type."""
+    """Turn chat history into JSON (user turns stay dicts, agent messages keep their type)."""
     return json.dumps([{"message": message_to_dict(item)} if isinstance(item, BaseMessage) else {"dict": item}
                        for item in messages])
 
@@ -77,11 +64,10 @@ def _decode_messages(raw: str) -> list:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Startup. If the chat agent fails to build, only /api/chat is off (503); interviews still work.
-    Public mode with missing sign-in settings refuses to start."""
+    """App startup. If the chat agent fails only chat is off; public mode needs its sign-in settings."""
     app.state.settings = app_settings()
     auth.check_public_settings(app.state.settings)
-    # Sync endpoints run in this thread pool; a request waiting on a model holds one thread.
+    # sync endpoints run in this thread pool (a request waiting on a model uses one thread)
     to_thread.current_default_thread_limiter().total_tokens = app.state.settings.thread_pool_size
     try:
         app.state.agent = create_tax_agent()
@@ -89,8 +75,7 @@ async def lifespan(app: FastAPI):
         logger.warning("Chat agent unavailable (%s); /api/chat will return 503", exc)
         app.state.agent = None
     app.state.interviews = InterviewService.from_env()
-    # Chat sessions, model-call counts and sign-in failures live in the interview database, so every
-    # worker process sees the same ones. An in-memory database means one process: nothing to share.
+    # keep shared state in the db so every worker sees it
     store = app.state.interviews._store
     app.state.shared = SharedState(store)
     if store._memory is None:
@@ -135,12 +120,12 @@ OPEN_PATHS = {"/login", "/healthz", "/workspace.css", "/interview/inter-variable
               "/interview/instrument-serif.ttf"} | {
     prefix + endpoint for prefix in API_PREFIXES for endpoint in ("/login", "/logout", "/session")}
 DOCS_PATHS = {"/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"}
-# The document upload limit: MAX_FILES files of MAX_FILE_BYTES each, plus room for the multipart framing.
+# max upload: MAX_FILES files of MAX_FILE_BYTES each, plus room for the multipart parts
 MAX_UPLOAD_BYTES = MAX_FILES * MAX_FILE_BYTES + 64 * 1024
 
 
 def _api_path(path: str) -> str | None:
-    """The path below /api/v1 or /api ("/api/v1/session" -> "/session"); None outside the API."""
+    """Path after the /api/v1 or /api prefix, or None for non-API paths."""
     for prefix in API_PREFIXES:
         if path.startswith(prefix + "/"):
             return path[len(prefix):]
@@ -153,13 +138,7 @@ def _needs_preparer(path: str) -> bool:
 
 @app.middleware("http")
 async def access_control(request: Request, call_next):
-    """Sign-in gate (public mode only; OPEN_PATHS skip it).
-
-    - Not signed in: pages redirect to /login, /api/* get 401.
-    - /preparer without the preparer role: 403.
-    - /docs, /openapi.json without the preparer role: 404, so the API reference is not advertised.
-    - Sets request.state.session (None in local mode) and the visitor that model calls are counted against.
-    """
+    """Sign-in check for public mode (paths in OPEN_PATHS skip it)."""
     settings = request.app.state.settings
     path = request.url.path
     request.state.session = None
@@ -207,7 +186,7 @@ def login_page():
 
 @router.post("/login", tags=["System"], summary="Sign in")
 def login(payload: LoginRequest, request: Request, response: Response):
-    """Local mode always succeeds. Public: 401 wrong credentials, 429 after too many failures per IP."""
+    """Local mode always works. Public mode: 401 for a wrong login, 429 after too many failures."""
     settings = request.app.state.settings
     if not settings.public:
         return LOCAL_SESSION
@@ -287,16 +266,14 @@ DAILY_LIMIT = "The daily limit for questions has been reached. Please try again 
 
 @router.post("/chat", response_model=ChatResponse, tags=["Client"], summary="Ask a free-form tax question")
 def chat(payload: ChatRequest, request: Request):
-    """503 no agent, 404 unknown session, 502 agent failed, 429 daily budget spent (checked before
-    and during the answer). A failed turn leaves the saved history unchanged."""
+    """Free-form tax chat. 503 no agent, 404 unknown session, 502 agent failed, 429 limit reached."""
     state = request.app.state
     if state.agent is None:
         raise HTTPException(503, "Chat is not configured. Set LLM_API_KEY and restart.")
     if not get_budget().allows(current_visitor.get()):
         raise HTTPException(429, DAILY_LIMIT)
     session_id = payload.session_id or uuid4()
-    # One turn at a time per session inside this worker; across workers the version number catches a
-    # turn saved meanwhile, and this turn is then answered again on the newer history (once).
+    # one turn at a time per session; the version check catches turns from other workers
     with state.chat_lock(str(session_id)):
         for _ in range(2):
             answer, saved = _chat_turn(state, payload, session_id)
@@ -306,7 +283,7 @@ def chat(payload: ChatRequest, request: Request):
 
 
 def _chat_turn(state, payload: ChatRequest, session_id: UUID) -> tuple[str, bool]:
-    """Answer one message on the saved history; (answer, whether it was saved)."""
+    """Answer one message using the saved history; returns (answer, saved?)."""
     version = None
     messages = []
     if payload.session_id is not None:
@@ -594,7 +571,7 @@ def rename_interview(interview_id: str, payload: RenameInterviewRequest, request
 def delete_interview(interview_id: str, request: Request):
     try:
         owner = interview_owner(request)
-        # The audit log names the browser by a short prefix of its opaque id, never by the invite code.
+        # only log part of the browser id, never the invite code
         request.app.state.interviews.delete(interview_id, owner=owner, actor="client:" + owner[:12])
     except InterviewNotFound:
         raise HTTPException(404, "Interview not found.") from None
@@ -625,7 +602,7 @@ def preparer_page():
 @router.get("/preparer/interviews", tags=["Preparer"], summary="List all interviews",
             responses=PREPARER_LIST_EXAMPLE)
 def preparer_list(request: Request, status: str | None = None, limit: int = 100):
-    """All owners' interviews (web and MCP), newest first. Unlike /api/interviews, not filtered by browser."""
+    """All interviews from every owner (web and MCP), newest first."""
     if status is not None and status not in PREPARER_STATUSES:
         raise HTTPException(422, f"status must be one of {sorted(PREPARER_STATUSES)}")
     items = request.app.state.interviews.preparer_list(status, max(1, min(limit, 500)))
@@ -644,7 +621,7 @@ def preparer_get(interview_id: str, request: Request):
 @router.delete("/preparer/interviews/{interview_id}", status_code=204, tags=["Preparer"],
                summary="Delete any interview")
 def preparer_delete(interview_id: str, request: Request):
-    """Deletes the interview and its staged uploads, and writes an audit log line. 404 if there is none."""
+    """Delete the interview and its staged uploads, and log who did it. 404 if not found."""
     session = request.state.session
     try:
         request.app.state.interviews.preparer_delete(interview_id, reviewer=session.name if session else "")
@@ -669,7 +646,7 @@ EXPORT_EXAMPLE = _json_example({
 @router.get("/preparer/interviews/{interview_id}/export.json", tags=["Preparer"],
             summary="Export an interview as structured JSON", responses=EXPORT_EXAMPLE)
 def preparer_export(interview_id: str, request: Request):
-    """Format: docs/export.schema.json. No uploaded file contents or Form 8843 details (never stored)."""
+    """Export as JSON (see docs/export.schema.json); no uploaded files or Form 8843 details."""
     try:
         result = request.app.state.interviews.preparer_export(interview_id)
     except InterviewNotFound:
@@ -729,9 +706,7 @@ def pdf_download_response(pdf: bytes, name: str, interview_id: str) -> Response:
 
 
 class Form8843Request(BaseModel):
-    """details: what the student typed on the form page (validated by f8843.clean_details, 422 if bad).
-    Privacy: used for this one request only. Never stored, logged or sent to a model.
-    confirmed: ids of the checklist items the student ticked."""
+    """Form 8843 details for this request only (never saved or sent to a model) plus ticked checks."""
     details: dict = Field(default_factory=dict)
     confirmed: list[Annotated[str, StringConstraints(max_length=40)]] = Field(default_factory=list, max_length=50)
 

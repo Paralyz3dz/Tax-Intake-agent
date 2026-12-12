@@ -1,4 +1,4 @@
-"""Split Direct File screens into interview questions, document-entry fields and knockouts (out of scope)."""
+"""Split Direct File screens into questions, document fields and out-of-scope knockouts."""
 import csv, json, re, sys
 from collections import Counter, defaultdict
 from pathlib import Path
