@@ -1,29 +1,4 @@
-"""
-f8843.py: a draft of IRS Form 8843 that the student checks, signs and mails themselves.
-
-Three inputs, kept apart on purpose:
-    facts     the interview's answers (visa type, more than 5 years, green card steps): these
-              decide lines 12 and 13 and whether the form applies at all (same rules as the
-              student module's escalations)
-    details   what only the student knows and types into the form page (name, addresses,
-              entry date, trips abroad, school): validated here, never sent to a model,
-              never saved; the browser sends them again with every request
-    spec      f8843_<revision>.json: where every field sits on the official PDF
-
-build_plan() gives every field a status:
-    filled      the value follows directly from what the student typed or answered
-    confirm     computed or derived by us (days present, visa years, entry date, deadline):
-                the student must tick it before the final PDF is made
-    user_only   the student writes it by hand (passport number, SSN/ITIN, signature)
-    missing     not known yet; the final PDF waits until it is
-
-render_pdf(plan, "review") marks those statuses on the form, stamps it "REVIEW COPY - DO NOT
-MAIL" and appends a checklist page. render_pdf(plan, "final", confirmed=...) is refused
-(FormNotReady) until nothing is missing, no escalation applies, and every "confirm" item has
-been ticked; it then returns pages 1-2 only, ready to print.
-
-Nothing here files anything: the student signs and mails the form (Form 8843 cannot be e-filed).
-"""
+"""A draft of IRS Form 8843 that the student checks, signs and mails themselves."""
 from __future__ import annotations
 
 import json
@@ -100,7 +75,7 @@ class FormDetailsError(ValueError):
 
 
 class FormNotReady(RuntimeError):
-    """The final PDF was asked for too early; reasons lists what is still open."""
+    """Final PDF asked for too early; reasons lists what's still open."""
 
     def __init__(self, reasons: list[str]):
         super().__init__("; ".join(reasons))
@@ -113,7 +88,7 @@ def load_spec() -> dict:
 
 
 def template_bytes(spec: dict | None = None) -> bytes:
-    """The official blank form, checked against the hash in the spec (a new IRS revision fails loudly)."""
+    """Load the blank IRS form and check its hash (fails loudly on a new revision)."""
     spec = spec or load_spec()
     data = (FORMS / spec["template"]).read_bytes()
     if sha256(data).hexdigest() != spec["template_sha256"]:
@@ -153,7 +128,7 @@ def _flag(raw: dict, key: str) -> bool | None:
 
 
 def clean_details(raw: dict | None) -> dict:
-    """Validate what the student typed; returns plain values (dates as date objects)."""
+    """Check what the student typed and return plain values (dates as date objects)."""
     raw = raw or {}
     details = {key: _text(raw, key) for key in
                ("first_name", "last_name", "address_abroad", "address_us", "citizenship",
@@ -207,7 +182,7 @@ def _wrap(text: str, width: float, size: float) -> list[str]:
 
 
 def fit(text: str, field: dict) -> tuple[list[str], float, bool]:
-    """Lines and font size that fit the field; ok is False when even the smallest size overflows."""
+    """Pick lines and a font size that fit the field; ok is False if even the smallest size overflows."""
     rows = len(field.get("tops", [None]))
     size = SIZE
     while True:
@@ -220,7 +195,7 @@ def fit(text: str, field: dict) -> tuple[list[str], float, bool]:
 
 
 def confirm_key(field_id: str) -> str:
-    """Fields the student confirms together: the three line 4a years are one item, the line 11 years another."""
+    """Fields the student confirms together (line 4a years are one item, line 11 years another)."""
     return re.sub(r"_\d{4}$", "", field_id)
 
 
@@ -234,9 +209,7 @@ def _us_date(value: date) -> str:
 
 
 def build_plan(facts: dict, details: dict | None = None, unsure: list | None = None) -> dict:
-    """details: clean_details() output, or None for MCP (the assistant never collects names or
-    addresses, so those fields come back "missing").
-    """
+    """Build the field plan; details is clean_details() output, or None for MCP (personal fields stay missing)."""
     spec = load_spec()
     d = details if details is not None else clean_details({})
     unsure = set(unsure or [])
@@ -477,7 +450,7 @@ def _overlay(spec: dict, page_index: int, plan: dict, mode: str) -> bytes:
 
 
 def _review_groups(plan: dict) -> list[tuple[str, list[dict]]]:
-    """What the student has to act on, in form order: one group per line (the line 4a years together)."""
+    """What the student still has to do, in form order, one group per line."""
     groups: dict[str, list[dict]] = {}
     for field in plan["fields"]:
         if field["status"] in (CONFIRM, USER_ONLY, MISSING):

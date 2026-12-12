@@ -1,12 +1,10 @@
-import json
 import unittest
 from unittest.mock import patch
 
-import numpy as np
 import pytest
 
 from src.rag import retriever
-from src.rag.reranker import rerank_matches, options
+from src.rag.reranker import rerank_matches
 from tests import test_retriever as fixtures
 
 

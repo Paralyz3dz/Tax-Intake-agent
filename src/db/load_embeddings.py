@@ -1,12 +1,4 @@
-"""
-load_embeddings.py: write precomputed embeddings into chunks.embedding.
-
-Input file: one JSON object per line, {"id": "pub17_2025_ch01_011", "embedding": [0.01, ...]},
-computed from each chunk's embed_text (not text).
-
-Usage (from the tax-agent folder)
-  python -m src.db.load_embeddings data/processed/embeddings_qwen3-0.6b.jsonl --model Qwen/Qwen3-Embedding-0.6B
-"""
+"""Write precomputed embeddings into chunks.embedding."""
 import argparse
 import json
 
@@ -42,8 +34,7 @@ def main():
         with conn.cursor() as cur:
             cur.executemany("UPDATE chunks SET embedding = %s, embedding_model = %s WHERE id = %s",
                             [r for r in rows if r[2] in known])
-        # vector index (cosine distance, same as queries.vector_search). Only the table owner
-        # (taxagent_admin) may create it; teammates with the "rag" role just skip this step.
+        # cosine vector index (only the table owner can create it, other roles skip this)
         has_index = conn.execute("SELECT 1 FROM pg_indexes WHERE indexname = 'chunks_embedding_hnsw'").fetchone()
         if not has_index:
             try:

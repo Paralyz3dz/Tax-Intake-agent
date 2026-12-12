@@ -1,5 +1,4 @@
-"""Read Direct File (CC0) flow + fact dictionary + English text into one question list.
-Only reads files; never executes repository code."""
+"""Read the Direct File flow, fact dictionary and English text into one question list (read only)."""
 import json, re, sys
 from pathlib import Path
 import xml.etree.ElementTree as ET

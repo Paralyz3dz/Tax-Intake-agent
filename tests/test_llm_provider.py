@@ -1,5 +1,4 @@
-"""Swappable model provider (docs/llm-providers.md): settings reach the SDK, and a slow or failing
-provider falls back to rules only instead of breaking the interview. The SDK is faked: no network."""
+"""Model provider tests: settings reach the SDK, and a slow or broken provider falls back to rules."""
 import sys
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -17,7 +16,7 @@ from src.llm.normalize import make_normalizer
 
 @pytest.fixture
 def fake_sdk(monkeypatch):
-    """Records how the OpenAI client was built and what it sent; `fail` makes every call raise."""
+    """Fake SDK that records how the client was built and what it sent; fail makes calls raise."""
     record = {"clients": [], "requests": [], "fail": None}
 
     class FakeOpenAI:
@@ -47,7 +46,7 @@ def test_local_base_url_model_and_timeout_reach_the_sdk_without_a_key(fake_sdk, 
     assert chat_json("system", "user") == {"value": "single"}
     built = fake_sdk["clients"][-1]
     assert built["base_url"] == "http://localhost:11434/v1"
-    assert built["api_key"] == "not-needed"  # the SDK refuses an empty key; local servers ignore it
+    assert built["api_key"] == "not-needed"  # the SDK refuses an empty key, local servers ignore it
     assert built["timeout"] == 12.0 and built["max_retries"] == 0
     assert fake_sdk["requests"][-1]["model"] == "qwen2.5:7b-instruct"
 
@@ -60,7 +59,6 @@ def test_an_explicit_timeout_still_wins(fake_sdk, monkeypatch):
 
 
 def test_timeout_falls_back_to_rules_like_a_spent_budget(fake_sdk, monkeypatch):
-    """The model times out: free text gets 'enter the value directly', exact answers still work."""
     monkeypatch.setenv("LLM_BASE_URL", "http://localhost:11434/v1")
     fake_sdk["fail"] = TimeoutError("Request timed out.")
     svc = InterviewService(search=lambda q: {"matches": []}, normalizer=make_normalizer(chat=chat_json))
@@ -71,7 +69,6 @@ def test_timeout_falls_back_to_rules_like_a_spent_budget(fake_sdk, monkeypatch):
 
 
 def test_timeout_never_becomes_a_500(fake_sdk, monkeypatch):
-    """Through HTTP the same timeout is an ordinary 200 answer asking for the exact value."""
     monkeypatch.setenv("LLM_BASE_URL", "http://localhost:11434/v1")
     fake_sdk["fail"] = TimeoutError("Request timed out.")
     service = classmethod(lambda cls: cls(search=lambda q: {"matches": []}, normalizer=make_normalizer(chat=chat_json)))

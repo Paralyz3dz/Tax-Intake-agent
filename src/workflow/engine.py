@@ -1,21 +1,4 @@
-"""
-engine.py: the guided-interview workflow (the preparer's "digital clone").
-
-Playbooks: playbooks/<scenario>/ or playbooks/modules/*/ (facts, questions, escalation rules).
-
-One turn, step(state, answer):
-    1. extract_facts   answer -> typed value (rules first, model only as a fallback)
-    2. review          escalation rules -> flags; required documents -> missing_docs
-    3. next_question   first required, unknown, askable fact
-    4. build_guide     question + why + documents + retrieved official text
-    5. summarize       nothing left: summary for the preparer
-
-Principles:
-    - Code picks the next question from the playbook, never the model.
-    - A model may propose a value, but parse_value() validates it before it enters the state.
-    - The summary only claims passages that retrieval actually returned.
-    - Retrieval and the model are passed in, so tests need neither.
-"""
+"""The guided-interview workflow (the preparer's "digital clone")."""
 from __future__ import annotations
 
 import json
@@ -40,13 +23,12 @@ YES = {"yes", "y", "true", "1", "是", "有", "对"}
 NO = {"no", "n", "false", "0", "否", "没有", "无", "不是"}
 NONE_WORDS = {"none", "no", "n/a", "无", "没有"}
 UNSURE = {"not sure", "i don't know", "unsure", "don't know", "不确定", "不知道", "不清楚"}
-# Largest amount a money answer may hold. Far above any volunteer-clinic client; anything bigger is a typo or
-# an attack. Also keeps inf / nan out of the state, which JSON cannot hold.
+# biggest amount we accept; anything bigger is a typo or an attack
 MAX_MONEY = 100_000_000
 
 
 def load_scenario(scenario: str) -> tuple[dict, list[dict]]:
-    """"intake" -> the modular playbook (compose_modules); any other name -> playbooks/<scenario>/."""
+    """"intake" builds the modular playbook; any other name loads playbooks/<scenario>/."""
     if scenario == INTAKE:
         return compose_modules()
     folder = PLAYBOOKS / scenario
@@ -56,11 +38,7 @@ def load_scenario(scenario: str) -> tuple[dict, list[dict]]:
 
 
 def compose_modules() -> tuple[dict, list[dict]]:
-    """Merge playbooks/modules/*/ into one playbook, base_intake first.
-
-    A topic module is switched on by its activate_when (usually a yes to a base question). The gate is
-    prepended to each module fact's ask_when, so next_question needs no special case.
-    """
+    """Merge playbooks/modules/*/ into one playbook, base_intake first."""
     folders = sorted(p for p in MODULES.iterdir() if (p / "module.json").exists())
     folders.sort(key=lambda p: p.name != BASE_MODULE)
     facts, questions, rules, reminders, modules, triggers = [], [], [], [], [], []
@@ -86,7 +64,7 @@ def compose_modules() -> tuple[dict, list[dict]]:
 
 
 def _gated(item: dict, gate: list[dict], module: str) -> dict:
-    """A module rule may test only base facts, so without the gate it would fire with the module off."""
+    """A module rule can only test base facts, so without this gate it would fire with the module off."""
     when = list(item.get("when") or [])
     return dict(item, module=module, when=[c for c in gate if c not in when] + when)
 
@@ -117,13 +95,7 @@ def _mentions(text: str, keyword: str) -> bool:
 
 
 def apply_triggers(state: State, definition: dict, text: str) -> list[str]:
-    """Trigger words in free text move follow-up questions to the front.
-
-    The practitioner's method: a keyword the client says ("kids", "crypto") opens deeper questions at once.
-      - trigger keyword -> its ask_first facts go to state.boosted, in the order mentioned
-      - module keyword  -> the module is added to state.priority
-    Returns the ids that fired, for the history record.
-    """
+    """Trigger words in free text move follow-up questions to the front."""
     if not text:
         return []
     fired = []
@@ -150,11 +122,7 @@ def apply_triggers(state: State, definition: dict, text: str) -> list[str]:
 
 
 def ordered_facts(definition: dict, priority: list[str], boosted: list[dict] | None = None) -> list[dict]:
-    """Asking order: triggered facts, then priority sections, then playbook order.
-
-    A prioritized module also pulls up the base question that switches it on (e.g. has_self_employment
-    for side_gig), so choosing "Self-employment" starts with that question.
-    """
+    """Asking order: triggered facts, then priority sections, then playbook order."""
     boost = {}
     for b in boosted or []:
         boost.setdefault(b["fact"], len(boost))
@@ -178,9 +146,7 @@ def ordered_facts(definition: dict, priority: list[str], boosted: list[dict] | N
 
 
 def start_interview(scenario: str, priority: list[str] | None = None, background: str = "") -> State:
-    """priority: section ids to ask first, in order (unknown ids raise ValueError).
-    background: client note whose trigger words reorder the interview before the first question.
-    """
+    """Start an interview; priority = sections to ask first, background = note whose trigger words reorder."""
     definition, _ = load_scenario(scenario)
     priority = list(priority or [])
     allowed = {s["id"] for s in sections(definition)}
@@ -217,9 +183,7 @@ def next_question(state: State) -> dict | None:
 
 
 def review(state: State) -> State:
-    """After every accepted answer: add matching escalation rules to flags (once), and the
-    required_docs of every truthy answer to missing_docs (once). A "no" needs no documents.
-    """
+    """After each answer add matching escalation flags and required docs (once each; a "no" needs none)."""
     definition, questions = load_scenario(state.scenario)
 
     flagged = [f["rule"] for f in state.flags]
@@ -247,13 +211,7 @@ def fact_definition(definition: dict, name: str) -> dict:
 
 
 def parse_value(fact: dict, text: str):
-    """Answer text -> the fact's type, or ValueError telling the assistant what to enter. No model.
-
-        bool   yes / no (also y, true, 1, 是, 有, 没有 ...)  -> True / False
-        money  "$12,000", "99.5"; negative, inf, nan and over MAX_MONEY rejected -> int or float
-        enum   one of options; "Head of household" ok     -> "head_of_household"
-        list   comma-separated, or "none"                 -> list of str
-    """
+    """Parse answer text into the fact's type, or raise ValueError saying what to enter (no model)."""
     raw = text.strip()
     low = raw.lower()
     kind = fact["type"]
@@ -294,10 +252,7 @@ def parse_value(fact: dict, text: str):
 
 
 def extract_facts(state: State, question: dict, answer_text: str, normalizer=None) -> dict:
-    """Rules first; if they fail and a normalizer is given, the model rewrites free text
-    ("about 20k from her IRA" -> "20000") and that goes through parse_value() again.
-    If the model fails too, the original ValueError is raised: nothing unvalidated reaches the state.
-    """
+    """Try the rules first; if they fail, let the model reword the text and parse that again."""
     definition, _ = load_scenario(state.scenario)
     fact = fact_definition(definition, question["fact"])
     try:
@@ -320,15 +275,13 @@ def _default_search(query: str, *, question: dict | None = None) -> dict:
 
 
 def _doc_key(text: str) -> str:
-    """Document name for comparing references: "IRS Pub 17 (2025), 'Filing status', p. 23" -> "irs pub 17"."""
+    """Document name used to compare references ("IRS Pub 17 (2025), p. 23" -> "irs pub 17")."""
     head = re.sub(r"\s*\(\d{4}\)", "", text).split(",")[0]
     return " ".join(head.lower().split())
 
 
 def check_references(source: str, citations: list[dict], retrieval_ok: bool) -> list[dict]:
-    """Mark each playbook reference (question["source"], ";"-separated) by retrieval result:
-    True found, False not found (likely missing from the knowledge base), None retrieval was down.
-    """
+    """Mark each reference: True found, False not found (maybe not in the KB), None if retrieval was down."""
     found = {_doc_key(c["citation"]) for c in citations if c.get("citation")}
     found.update(_doc_key(alias) for c in citations for alias in c.get("additional_citations", []))
     refs = []
@@ -349,13 +302,7 @@ def _section_label(definition: dict, fact: dict) -> str | None:
 
 
 def build_guide(state: State, question: dict, search=None, top_n: int = 5, *, question_search=None) -> dict:
-    """What the assistant sees for one question.
-
-    Retrieval errors are logged and the guide is returned without passages: RAG never stops the interview.
-    Two kinds of source are kept apart and saved in state.evidence for summarize():
-        citations   passages retrieval really returned
-        references  the playbook's pointers, marked by check_references()
-    """
+    """What the assistant sees for one question."""
     definition, _ = load_scenario(state.scenario)
     fact = fact_definition(definition, question["fact"])
     citations, retrieval_error = [], None
@@ -399,11 +346,7 @@ def build_guide(state: State, question: dict, search=None, top_n: int = 5, *, qu
 
 
 def summarize(state: State) -> dict:
-    """Summary for the preparer.
-
-    references_not_in_kb lists references retrieval never returned for any question in this interview
-    (possible knowledge-base gaps); one that missed for a question but came back for another is not listed.
-    """
+    """Summary for the preparer."""
     definition, questions = load_scenario(state.scenario)
     by_fact = {q["fact"]: q for q in questions}
     answered = {k: v for k, v in state.facts.items() if v is not None}
@@ -491,13 +434,7 @@ def record_answer(state: State, answer_text: str, normalizer=None) -> str | None
 
 def step(state: State, answer_text: str | None = None, search=None,
          normalizer=None, *, question_search=None, auto_submit: bool = True) -> tuple[State, dict]:
-    """One turn. step(state) -> first question; step(state, answer) -> answer the last asked question.
-
-    output["type"]: "question" (next guide), "error" (answer not understood; state unchanged,
-    output["guide"] repeats the question) or "summary" (done).
-    Only a free-text answer (not a button or exact value) can fire trigger words.
-    Raises RuntimeError if the interview is no longer in progress.
-    """
+    """One turn: step(state) gives the first question, step(state, answer) answers the last one."""
     if state.status != "in_progress":
         raise RuntimeError(f"Interview is {state.status}; nothing to step.")
 
@@ -517,11 +454,7 @@ def step(state: State, answer_text: str | None = None, search=None,
 
 
 def undo(state: State, search=None, *, question_search=None) -> tuple[State, dict]:
-    """Take back the last manual answer and ask it again.
-
-    Facts from uploaded documents and tax questions are left alone. Flags and missing_docs are rebuilt by
-    review(). RuntimeError once submitted or decided (the preparer must return it); ValueError if nothing to undo.
-    """
+    """Take back the last manual answer and ask it again."""
     if state.status != "in_progress":
         raise RuntimeError(f"Interview is {state.status}; answers can no longer be changed.")
 

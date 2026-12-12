@@ -1,4 +1,4 @@
-"""Concurrency (docs/perf.md): the load-test switch, and interviews that do not wait on each other."""
+"""Concurrency tests: the load-test switch, and interviews not waiting on each other."""
 from pathlib import Path
 from unittest.mock import patch
 
@@ -30,8 +30,7 @@ def test_fake_note_reader_is_used_only_in_local_mode():
     assert public.normalizer is None
 
 
-# --- Different interviews do not wait on each other; one interview's writes never get lost ---
-
+# different interviews don't wait on each other, and no write gets lost
 import threading  # noqa: E402
 import time  # noqa: E402
 
@@ -45,7 +44,7 @@ def no_search(query):
 
 
 class GatedReader:
-    """A note reader that, for notes containing "slow", blocks until released. Records every call."""
+    """Fake note reader that blocks on notes with "slow" until released, and records every call."""
 
     def __init__(self):
         self.entered = threading.Event()
@@ -93,7 +92,6 @@ def test_a_slow_model_call_does_not_hold_up_another_interview():
 
 
 def test_a_write_made_during_a_model_call_is_kept():
-    """A note saved while an answer waits on the model: the answer is redone on top of it, nothing lost."""
     reader = GatedReader()
     svc = InterviewService(search=no_search, normalizer=reader)
     iid = svc.start("ca_w2_side_gig")["state"]["interview_id"]
@@ -178,8 +176,7 @@ def test_thread_pool_size_comes_from_settings_and_oversized_uploads_stop_early()
         assert response.status_code == 413
 
 
-# --- Two workers sharing one database (WEB_CONCURRENCY > 1) ---
-
+# two workers sharing one database (WEB_CONCURRENCY > 1)
 from concurrent.futures import ThreadPoolExecutor  # noqa: E402
 
 from src.app.auth import SharedLoginAttempts  # noqa: E402

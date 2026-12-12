@@ -34,12 +34,7 @@ def search_tax_documents(query: str) -> dict:
 
 
 class CallGuard(BaseCallbackHandler):
-    """Runs the call guard (src/llm/client.py) before each of the agent's model calls.
-
-    The agent's model does not go through chat_json(), so without this its calls would not
-    count against the daily budget. raise_error makes LangChain stop the call when the guard
-    raises LLMUnavailable, instead of only logging it.
-    """
+    """Runs the call guard (src/llm/client.py) before each of the agent's model calls."""
     raise_error = True
 
     def on_chat_model_start(self, serialized, messages, **kwargs) -> None:

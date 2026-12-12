@@ -1,32 +1,4 @@
-"""
-chunk_pub17.py: cut an IRS publication PDF into chunks for RAG (built on Pub 17, 2025).
-
-Why the PDF needs special handling
-  Pub 17 is printed in 2-4 columns, with headings marked only by font size,
-  TIP / CAUTION boxes in the margin, words hyphenated across lines, and bordered
-  tables. A plain text extraction mixes all of this together. So we read the
-  page word by word (with font size and position) and rebuild the structure:
-
-  step  function            what it does
-  1     read_page_words     words + font info, proof header and footer removed
-  -     tables.py           bordered tables taken out of the page (see tables.py)
-  2     split_columns       find the columns, read them left to right
-  3     group_lines         words -> lines, each line tagged (chapter / section / body / tip ...)
-  4     build_units         cut the text at every heading and bold run-in heading
-  5     make_chunks         merge small pieces, split big ones -> 150-400 word chunks
-
-Every chunk keeps its heading path (Chapter > Section > Subsection > run-in),
-its type (rule / tip / caution / whats_new / table) and a citation such as
-  IRS Pub 17 (2025), Chapter 1 Filing Information, 'Limit on amount of refund', p. 19
-
-Usage (from the tax-agent folder)
-  python src/rag/chunk_pub17.py                       # default PDF and page range
-  python src/rag/chunk_pub17.py --pdf <file> --pages 3-112
-
-Output
-  data/processed/pub17_<tax_year>_chunks.json   text + table chunks, for RAG
-  data/processed/pub17_<tax_year>_tables.json   raw table rows, for code lookups
-"""
+"""Cut an IRS publication PDF into chunks for RAG (built on Pub 17, 2025)."""
 
 import argparse
 import json
@@ -43,9 +15,7 @@ except ImportError:         # run as a script:  python src/rag/chunk_pub17.py
 
 ROOT = Path(__file__).resolve().parents[2]  # .../tax-agent
 
-# ============================================================================
 # Settings
-# ============================================================================
 FOOTER_TOP = 745          # words below this line are the page footer
 MIN_WORDS = 150           # merge units smaller than this with their neighbours
 MAX_WORDS = 400           # split units larger than this at sentence ends
@@ -53,17 +23,11 @@ TABLE_NUMERIC_RATIO = 0.35  # a text unit with more numbers than this is unborde
 SKIP_PAGE_NUMERIC_RATIO = 0.5  # whole page skipped (Tax Table, worksheets)
 
 
-# ============================================================================
 # Font rules
-# ============================================================================
-# Font sizes measured on Pub 17 (2025). Other IRS pubs use the same layout system.
-#   17.5 Blk = Part, 18 Blk = Chapter, 15 Bold = section, 13 Bold = subsection,
-#   10 Bold = minor heading, 8 Regular = body.
-#   TIP / CAUTION boxes = 8 Italic text next to a "TIP" or "!" icon in the margin.
+# font sizes from Pub 17 (2025): 17.5 Blk part, 18 Blk chapter, 15 Bold section, 13 Bold subsection,
+# 10 Bold minor heading, 8 Regular body; TIP / CAUTION boxes are 8 Italic next to a margin icon
 def classify_size(size, font):
-    """Tag one word by its font: big (part/chapter), section, subsection, minor,
-    part_intro or body. Headings in Pub 17 have no numbers or markup, so font size
-    is the only reliable signal of the heading level."""
+    """Tag one word by its font size: part/chapter, section, subsection, minor, part_intro or body."""
     bold = "Bold" in font or "Blk" in font or "Black" in font
     italic = "Italic" in font
     if size >= 17 and "Blk" in font:
@@ -79,12 +43,9 @@ def classify_size(size, font):
     return "body"
 
 
-# ============================================================================
 # 1. Read a page
-# ============================================================================
 def read_page_words(page):
-    """All words on the page, minus proof header (top < 0) and footer.
-    Returns (words, icons, footer_text)."""
+    """All words on the page except the proof header and footer; returns (words, icons, footer_text)."""
     words = page.extract_words(extra_attrs=["size", "fontname"], keep_blank_chars=False)
     body, icons, footer = [], [], []
     for w in words:
@@ -116,22 +77,16 @@ def parse_footer(footer_text):
 
 
 def numeric_ratio(words):
-    """Share of words that are numbers. Used to skip the Tax Table pages
-    (numbers belong to code, not to the LLM)."""
+    """Share of words that are numbers (used to skip the Tax Table pages)."""
     if not words:
         return 0.0
     n = sum(1 for w in words if re.fullmatch(r"[\d,.$%()\-–]+", w["text"]))
     return n / len(words)
 
 
-# ============================================================================
 # 2. Find the columns
-# ============================================================================
 def find_lefts(words):
-    """Body text is left-aligned, so every line of a column starts at the same x.
-    x positions where many words start = candidate column left edges.
-    Indented paragraphs / TIP text start a bit further right, so inside each
-    100pt-wide cluster we keep the leftmost x."""
+    """Body text is left-aligned, so every line of a column starts at the same x."""
     starts = Counter(round(w["x0"]) for w in words if 7.5 <= w["size"] <= 8.5)
     if not starts:
         return []
@@ -151,9 +106,7 @@ def crossings(words, cuts):
 
 
 def split_columns(words, grid=None):
-    """Return the page's words as columns (left column first).
-    Two guesses for where columns start: this page's own left edges, and the
-    document-wide grid. Keep the one that cuts through fewer words."""
+    """Return the page's words as columns (left column first)."""
     options = [find_lefts(words)]
     if grid:
         options.append(grid)
@@ -168,9 +121,7 @@ def split_columns(words, grid=None):
     return cols
 
 
-# ============================================================================
 # 3. Words -> lines
-# ============================================================================
 def group_lines(col_words):
     """Words of one column -> lines (top-to-bottom), each with a kind."""
     col_words = sorted(col_words, key=lambda w: (w["top"], w["x0"]))
@@ -222,15 +173,12 @@ def group_lines(col_words):
     return merged
 
 
-# ============================================================================
 # 4. Lines -> units (cut at headings)
-# ============================================================================
 def join_text(a, b, new_para=False):
     """Append line b to text a, fixing hyphenation across line breaks."""
     if not a:
         return b
-    # hyphenation first: a word split across lines is joined even when the next
-    # line is indented (continuation lines of bullet items are indented)
+    # join hyphenated words first, even across indented continuation lines
     if re.search(r"[A-Za-z]-$", a) and re.match(r"[a-z]", b):
         return a[:-1] + b               # "af-" + "fecting" -> "affecting"
     # a new paragraph never starts with a lowercase word; such a line continues the sentence
@@ -240,8 +188,7 @@ def join_text(a, b, new_para=False):
 
 
 def place_tables(cols, page_tables):
-    """[tables] Decide which column each table belongs to, by its left edge.
-    Returns {column index: [tables]}; key None = page has no text columns."""
+    """[tables] Find which column each table is in by its left edge; key None = no text columns."""
     starts = [min(w["x0"] for w in c) if c else None for c in cols]
     events = {}
     for t in page_tables:
@@ -377,9 +324,7 @@ def build_units(pdf, pages, tax_year):
     return units, skipped
 
 
-# ============================================================================
 # 5. Units -> chunks
-# ============================================================================
 def n_words(t):
     return len(t.split())
 
@@ -424,8 +369,7 @@ def make_chunks(units, tax_year, source, prefix, keep_numeric=False):
     merged = []
     for u in units:
         prev = merged[-1] if merged else None
-        # only a heading's own short intro (no run-in label of its own) joins the next unit;
-        # otherwise the next unit's label would overwrite the previous one's
+        # only a heading's own short intro joins the next unit, so labels are not overwritten
         intro = (prev and prev["type"] == u["type"] == "rule" and n_words(prev["text"]) < 60
                  and prev["runin"] is None
                  and prev["chapter"] == u["chapter"] and prev["section"] == u["section"])
@@ -498,9 +442,7 @@ def make_chunks(units, tax_year, source, prefix, keep_numeric=False):
     return chunks, table_records
 
 
-# ============================================================================
 # Command line
-# ============================================================================
 def parse_pages(spec, n):
     """'3-112' -> [3, 4, ..., 112], capped at the PDF length."""
     a, b = spec.split("-")

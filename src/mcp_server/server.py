@@ -1,21 +1,4 @@
-"""
-server.py: MCP server for the guided interview, driven by the user's own AI assistant.
-
-Run (normally the MCP host starts it):
-    python src/mcp_server/server.py                      stdio: Claude Desktop, Cursor, Claude Code, Gemini CLI,
-                                                         Cherry Studio, OpenAI Secure MCP Tunnel (tunnel-client)
-    python src/mcp_server/server.py --http 8765          streamable HTTP on 127.0.0.1:8765/mcp (this computer only)
-    python src/mcp_server/server.py --http 8765 --public streamable HTTP for a public HTTPS tunnel (ChatGPT):
-                                                         needs TAX_AGENT_MCP_TOKEN; served at /mcp/<token>
-    python src/mcp_server/server.py --new-token          print a random token for TAX_AGENT_MCP_TOKEN
-
-Why --public needs a token: ChatGPT developer mode connects to a public HTTPS URL with "No authentication"
-(OAuth is the other option). Without a secret in the URL anyone who learns the tunnel address could use the
-server. The token is a long random path segment, so the URL itself is the key. Use fictional clients only.
-
-Needs the `mcp` package. Works with SDK 2.x (MCPServer) and 1.x (FastMCP).
-Setup per host: docs/mcp.md. Nothing is printed to stdout in stdio mode: there stdout is the protocol.
-"""
+"""MCP server for the guided interview, driven by the user's own AI assistant."""
 from __future__ import annotations
 
 import os
@@ -80,24 +63,13 @@ def list_topics() -> dict:
 
 @mcp.tool(title="Start a client intake interview", annotations=WRITES_INTERVIEW)
 def start_interview(priority: list[str] | None = None, background: str = "") -> dict:
-    """Start a client intake interview (California / federal, tax year 2025) and get the first question.
-
-    Ask the client exactly the returned next.question, one at a time, and follow the returned rules.
-    priority: topic ids from list_topics that the assistant is unsure about (asked first).
-    background: optional short description of the client without name or ID numbers,
-        e.g. "F-1 student, works as a TA".
-    """
+    """Start a client intake interview (California / federal, tax year 2025) and get the first question."""
     return tools.start_interview(priority, background)
 
 
 @mcp.tool(title="Submit the client's answer", annotations=WRITES_INTERVIEW)
 def submit_answer(interview_id: str, answer: str, client_note: str = "") -> dict:
-    """Submit the client's answer to the current question and get the next question (or the summary).
-
-    answer: in the format given by next.answer_format (yes / no, one option, a number, or a list).
-    client_note: anything else the client said that may need follow-up questions (no names or ID numbers).
-    Give no tax advice; the preparer reviews the summary.
-    """
+    """Submit the client's answer to the current question and get the next question (or the summary)."""
     return tools.submit_answer(interview_id, answer, client_note)
 
 
@@ -109,8 +81,9 @@ def get_interview(interview_id: str) -> dict:
 
 @mcp.tool(title="Form 8843 lines from the interview", annotations=READ_ONLY)
 def draft_form_8843(interview_id: str) -> dict:
-    """For an F, J or M student: which Form 8843 lines the interview settles, what needs the preparer,
-    and which details the client fills in themselves on the web form page. No personal details are needed."""
+    """For an F, J or M student: which Form 8843 lines the interview settles, what needs the preparer, and which
+    details the client fills in themselves on the web form page. No personal details are needed.
+    """
     return tools.draft_form_8843(interview_id)
 
 
@@ -121,12 +94,7 @@ def lookup_official_text(query: str) -> dict:
 
 
 def http_options(public: bool, token: str | None) -> tuple[str, bool]:
-    """Path and whether to check the Host header, for local or public (tunnel) HTTP.
-
-    Local: /mcp, Host must be localhost (the SDK's DNS rebinding protection).
-    Public: /mcp/<token>; the Host header is the tunnel's name, so it is not checked, and the secret
-    path is what keeps others out. Refuses to start in public mode without a long enough token.
-    """
+    """Path and whether to check the Host header, for local or public (tunnel) HTTP."""
     if not public:
         return "/mcp", True
     if not token or len(token) < 24:
@@ -146,7 +114,7 @@ def build_http_app(public: bool = False, token: str | None = None):
 
 
 def serve_http(port: int, public: bool) -> None:
-    """Serve streamable HTTP on 127.0.0.1 only; a tunnel (cloudflared, ngrok) forwards public HTTPS to it."""
+    """Serve HTTP on 127.0.0.1 only; a tunnel (cloudflared, ngrok) forwards public HTTPS to it."""
     token = os.getenv("TAX_AGENT_MCP_TOKEN")
     try:
         app, path = build_http_app(public, token)
@@ -173,7 +141,7 @@ def _announce(port: int, path: str, public: bool) -> None:
 
 
 def main(argv: list[str]) -> None:
-    """stdio by default; --http PORT [--public] serves streamable HTTP; --new-token prints a token."""
+    """Default is stdio; --http PORT [--public] serves HTTP; --new-token prints a token."""
     if "--new-token" in argv:
         print(secrets.token_urlsafe(32))
     elif "--http" in argv:

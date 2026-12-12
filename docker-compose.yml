@@ -1,8 +1,4 @@
-# Tax Agent on one server. See docs/deploy.md.
-#   docker compose up -d                          app only (prebuilt guide passages, no live retrieval)
-#   docker compose --profile retrieval up -d      + Ollama, for the chat page and tax questions mid-interview
-#   docker compose --profile https up -d          + Caddy with an automatic HTTPS certificate for $DOMAIN
-# Profiles combine: docker compose --profile retrieval --profile https up -d
+# Tax Agent on one server (docs/deploy.md). Profiles: retrieval (+ Ollama), https (+ Caddy).
 services:
   app:
     build: .

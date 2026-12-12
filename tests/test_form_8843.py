@@ -1,4 +1,4 @@
-"""Form 8843 draft: day counting, the field plan, the confirmation gate and the PDFs (fictional students only)."""
+"""Form 8843 draft tests: day counting, field plan, confirmation gate and PDFs (fictional students)."""
 from datetime import date, timedelta
 from io import BytesIO
 import unittest
@@ -41,7 +41,7 @@ def text_of(pdf: bytes) -> str:
 
 
 class CountDaysPresentTests(unittest.TestCase):
-    """presence.count_days_present: the day count behind line 4a (implement it to make these pass)."""
+    """presence.count_days_present: the day count behind line 4a."""
 
     def test_whole_year_without_trips(self):
         self.assertEqual(count_days_present(date(2023, 9, 1), [], 2025), 365)
@@ -66,7 +66,7 @@ class CountDaysPresentTests(unittest.TestCase):
 
 
 class StudentPlaybookTests(unittest.TestCase):
-    """playbooks/student_8843: the Form 8843 questions on their own, chosen on the interview page."""
+    """playbooks/student_8843: the Form 8843 questions on their own."""
 
     def test_questions_match_the_modules_word_for_word(self):
         from src.workflow.engine import load_scenario
@@ -104,7 +104,7 @@ class StudentPlaybookTests(unittest.TestCase):
 
 
 class McpDraftTests(unittest.TestCase):
-    """mcp_server.tools.draft_form_8843: what the assistant may see, without any personal details."""
+    """mcp_server.tools.draft_form_8843: what the assistant sees, with no personal details."""
 
     def setUp(self):
         import tempfile

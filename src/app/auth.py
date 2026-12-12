@@ -1,17 +1,4 @@
-"""
-auth.py: who may use the site when TAX_AGENT_MODE=public. Local mode needs no sign-in.
-
-Two roles, one signed session cookie:
-    client     entered a valid invite code (TAX_AGENT_INVITE_CODES); may use the chat and
-               interview pages. Removing a code from the list signs its visitors out.
-    preparer   signed in with a TAX_AGENT_PREPARERS account; may also use /preparer.
-
-Swapping this for real accounts (a users table, OAuth) later means replacing check_invite(),
-check_password() and the session payload here; api.py only calls session_from() and friends.
-
-    python -m src.app.auth hash        # make a password hash for TAX_AGENT_PREPARERS
-    python -m src.app.auth secret      # make a TAX_AGENT_SESSION_SECRET
-"""
+"""Who may use the site when TAX_AGENT_MODE=public. Local mode needs no sign-in."""
 from __future__ import annotations
 
 from base64 import urlsafe_b64decode, urlsafe_b64encode
@@ -41,10 +28,7 @@ def _unb64(text: str) -> bytes:
 
 
 def hash_password(password: str, *, salt: bytes | None = None, iterations: int = ITERATIONS) -> str:
-    """"pbkdf2_sha256$<iterations>$<salt>$<digest>": what goes after "name:" in TAX_AGENT_PREPARERS.
-
-    PBKDF2-SHA256 with ITERATIONS rounds (OWASP guidance) and a random 16-byte salt.
-    """
+    """Hash a preparer password; the result goes after "name:" in TAX_AGENT_PREPARERS."""
     salt = salt or secrets.token_bytes(16)
     digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, iterations)
     return f"pbkdf2_sha256${iterations}${_b64(salt)}${_b64(digest)}"
@@ -62,18 +46,13 @@ def verify_password(password: str, stored: str) -> bool:
 
 
 def _code_id(code: str) -> str:
-    """Invite codes are not put in cookies; a short hash records which one was used."""
+    """Invite codes never go in cookies, only a short hash of the one used."""
     return hashlib.sha256(code.encode()).hexdigest()[:16]
 
 
 @dataclass(frozen=True)
 class Session:
-    """Who is signed in.
-
-    role   "client" or "preparer"
-    name   the preparer's account name, or "invite" for clients
-    code   _code_id of the invite code used (clients only)
-    """
+    """Who is signed in."""
     role: str
     name: str
     code: str = ""
@@ -94,11 +73,7 @@ _DUMMY_HASH = hash_password("unused", salt=b"0" * 16)
 
 
 def check_password(settings: AppSettings, name: str, password: str) -> Session | None:
-    """A preparer session if the account exists and the password matches, else None.
-
-    An unknown name is checked against a dummy hash, so the response time does not reveal
-    which account names exist.
-    """
+    """A preparer session if the account exists and the password matches, else None."""
     stored = settings.preparers.get(name.strip())
     ok = verify_password(password, stored or _DUMMY_HASH)
     return Session("preparer", name.strip()) if stored and ok else None
@@ -114,7 +89,7 @@ def sign(settings: AppSettings, session: Session, *, now: float | None = None) -
 
 
 def session_from(settings: AppSettings, token: str | None, *, now: float | None = None) -> Session | None:
-    """The session in a cookie, or None if missing, forged, expired, or its code/account was removed."""
+    """Read the session cookie; None if it's missing, fake, expired, or its account was removed."""
     if not token or "." not in token or not settings.session_secret:
         return None
     body, _, mac = token.partition(".")
@@ -162,7 +137,7 @@ class LoginAttempts:
 
 
 class SharedLoginAttempts(LoginAttempts):
-    """LoginAttempts kept in the database (src/db/shared_state.py), so every worker sees every failure."""
+    """Same as LoginAttempts but stored in the db, so every worker sees every failure."""
 
     def __init__(self, shared, max_failures: int = 10, window: float = 15 * 60, clock=time.time):
         self.max_failures = max_failures

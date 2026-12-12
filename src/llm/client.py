@@ -1,14 +1,4 @@
-"""
-client.py: the only place in the project that talks to an LLM provider.
-
-Everything else calls chat_json() and never imports a provider SDK. Any OpenAI-compatible
-server works (OpenAI, OpenRouter, DeepSeek, Azure, a local Ollama or vLLM): set LLM_BASE_URL,
-LLM_API_KEY and LLM_EXTRACT_MODEL (see src/config.py and docs/llm-providers.md; the old
-OPENAI_* names still work).
-
-A call guard (set_call_guard) runs before every model call: the web service installs the daily
-budget there (src/app/limits.py). Offline scripts install none, so they are never limited.
-"""
+"""The only place in the project that talks to an LLM provider."""
 from __future__ import annotations
 
 from base64 import b64encode
@@ -21,10 +11,7 @@ _call_guard: Callable[[], None] | None = None
 
 
 class LLMUnavailable(RuntimeError):
-    """Raised for every model failure: no key, SDK missing, network, quota, bad JSON.
-
-    Callers handle one error type and fall back to rules-only behaviour.
-    """
+    """Raised for every model failure: no key, SDK missing, network, quota, bad JSON."""
 
 
 def is_configured() -> bool:
@@ -33,10 +20,7 @@ def is_configured() -> bool:
 
 
 def set_call_guard(guard: Callable[[], None] | None) -> None:
-    """Install a function to run before every model call (None removes it).
-
-    The guard raises LLMUnavailable to refuse a call; the request is then never sent.
-    """
+    """Install a function to run before every model call (None removes it)."""
     global _call_guard
     _call_guard = guard
 
@@ -50,12 +34,7 @@ def check_call_guard() -> None:
 def chat_json(system: str, user: str, model: str | None = None, timeout: float | None = None, *,
               images: Sequence[tuple[str, bytes]] = (), response_format: dict | None = None,
               max_completion_tokens: int | None = None) -> dict:
-    """One system + one user message -> the reply as a dict (temperature 0, JSON mode).
-
-    openai is imported only here, at call time, so tests and rules-only runs do not need it.
-    Every failure, including a call refused by the guard or a timeout, is raised as LLMUnavailable.
-    timeout: seconds for this call; None = LLM_TIMEOUT_SECONDS.
-    """
+    """One system + one user message -> the reply as a dict (temperature 0, JSON mode)."""
     check_call_guard()
     settings = llm_settings()
     if not settings.configured:

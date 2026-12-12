@@ -32,13 +32,7 @@ SQLITE_BUSY_TIMEOUT_MS = 10_000
 
 
 class InterviewStore:
-    """Interviews in SQLite (one file, or in memory for tests) or PostgreSQL.
-
-    Thread safety: a file database opens one connection per operation, so threads never share one.
-    WAL mode lets readers carry on while one request writes, and a writer that finds the file locked
-    waits up to SQLITE_BUSY_TIMEOUT_MS instead of failing at once. The in-memory database has a single
-    connection, used by one thread at a time.
-    """
+    """Interviews in SQLite (one file, or in memory for tests) or PostgreSQL."""
 
     def __init__(self, *, path=":memory:", postgres_url=None):
         self._postgres_url = postgres_url
@@ -150,7 +144,7 @@ class InterviewStore:
             return cursor.rowcount == 1
 
     def delete_by_id(self, interview_id: str) -> bool:
-        """Delete one interview whoever owns it (preparer); False if there was none."""
+        """Delete an interview no matter who owns it (preparer); False if it didn't exist."""
         with self._connection() as conn:
             cursor = self._execute(conn, "DELETE FROM guided_interviews WHERE interview_id = ?", (interview_id,))
             return cursor.rowcount == 1
@@ -167,10 +161,7 @@ class InterviewStore:
             return cursor.rowcount == 1
 
     def delete_not_updated_since(self, cutoff: datetime) -> int:
-        """Delete interviews whose last change is before cutoff (data retention); returns how many.
-
-        updated_at is stored as a UTC ISO string, so comparing the strings compares the times.
-        """
+        """Delete interviews not changed since cutoff (data retention); returns how many."""
         with self._connection() as conn:
             cursor = self._execute(conn, "DELETE FROM guided_interviews WHERE updated_at < ?",
                                    (cutoff.astimezone(timezone.utc).isoformat(timespec="microseconds"),))

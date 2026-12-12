@@ -1,11 +1,4 @@
-"""Case replay: fictionalized IRS test cases and demo clients run through the intake, start to summary.
-
-tests/cases/*.json are based on IRS MeF ATS test scenarios and Form 6744 (VITA test) interview notes,
-moved to California with names and IDs dropped, plus two fictional clients. Each case fixes the
-client's answers and what the interview must produce: which modules open and which situations go to
-the preparer (the exact set of escalation flags). The official outcome is quoted in each file, so the
-expected flags can be checked against what the IRS material says, without a preparer's sign-off.
-"""
+"""Replay fictional IRS test cases through the intake, start to summary."""
 import json
 from pathlib import Path
 
@@ -23,7 +16,7 @@ def no_search(query):
 
 
 def default_answer(question: dict) -> str:
-    """Typical answer for a question the case does not mention: yes to the two residency questions, no, first option, 0."""
+    """Default answer for questions a case skips (yes to residency, otherwise no / first option / 0)."""
     if question["fact"] in TYPICAL:
         return TYPICAL[question["fact"]]
     if question["input_type"] == "bool":
@@ -49,7 +42,6 @@ def run_case(case: dict) -> tuple[dict, list[str]]:
 
 @pytest.mark.parametrize("path", CASES, ids=[p.stem for p in CASES])
 def test_case(path):
-    """The case's client opens the expected modules and raises exactly the expected escalations."""
     case = json.loads(path.read_text(encoding="utf-8"))
     expect = case["expect"]
     summary, asked = run_case(case)
@@ -68,7 +60,6 @@ def test_case(path):
 
 
 def test_cases_only_answer_real_facts():
-    """A typo in a fact name would silently fall back to the default answer."""
     definition, _ = load_scenario("intake")
     names = {f["name"] for f in definition["facts"]}
     for path in CASES:

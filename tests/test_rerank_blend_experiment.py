@@ -5,7 +5,7 @@ import unittest
 import numpy as np
 import pytest
 
-from eval.run_rerank_blend_experiment import main, observe, summarize
+from eval.run_rerank_blend_experiment import main, summarize
 from src.rag import reranker, retriever
 from tests import test_retriever as fixtures
 

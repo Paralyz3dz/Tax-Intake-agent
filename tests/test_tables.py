@@ -1,9 +1,4 @@
-"""Tests for src/rag/tables.py.
-
-Run either way (from the tax-agent folder):
-  python tests/test_tables.py
-  pytest tests            (if pytest is installed)
-"""
+"""Tests for src/rag/tables.py."""
 import sys
 from pathlib import Path
 
@@ -58,7 +53,6 @@ CHECKS = [
 
 
 def test_tables():
-    """pytest entry point: every check must pass."""
     for name, fn, expected in CHECKS:
         assert fn() == expected, name
 

@@ -1,13 +1,4 @@
-"""
-adversarial_report.py: run tests/test_adversarial.py and print one row per category.
-
-    python scripts/adversarial_report.py
-
-Every parametrized case is one hostile input. Categories come from the test function names
-(test_a_... is A). Two control tests that are not attacks are left out of the count. The last line
-says how many inputs were tried and how many invalid values got saved: a failed case in A, B or C
-means an invalid value reached the interview state. Exit code 1 if any case failed.
-"""
+"""Run tests/test_adversarial.py and print one row per category."""
 from __future__ import annotations
 
 from collections import Counter

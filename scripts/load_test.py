@@ -1,29 +1,4 @@
-"""
-load_test.py: N simulated clients each run one whole interview at the same time.
-
-Start the server with the fake note reader (no model calls; each free-text answer sleeps 1.5 s):
-
-    $env:TAX_AGENT_MODE="local"; $env:TAX_AGENT_RETRIEVAL="off"; $env:TAX_AGENT_FAKE_LLM_DELAY="1.5"
-    $env:TAX_AGENT_INTERVIEW_DB_PATH="$env:TEMP\\load-test.sqlite3"
-    python -m uvicorn src.app.api:app --port 8010
-
-then, in another terminal:
-
-    python scripts/load_test.py --url http://127.0.0.1:8010 --users 10 25 50
-    python scripts/load_test.py --url https://example.org --users 10 --invite-code demo-1   # public mode
-
-Each simulated client has its own cookies (so its own interviews) and does:
-    sign in (public mode only) -> start ca_w2_side_gig -> 3 free-text answers -> submit
-The three answers are free text, so each one goes through the note reader (the fake one sleeps). When
-an answer falls back (the server asks for the exact value), the client sends the exact value, as a
-person would, so every interview can still be submitted; that adds one request.
-
-Reported per run: requests, errors (non-2xx or a failed connection) and error rate, fallbacks (answers
-that came back 200 asking for the exact value because the note reader was skipped, e.g. every model
-slot stayed busy past LLM_QUEUE_TIMEOUT_SECONDS), throughput
-(successful requests per second of wall time), and p50 / p95 / p99 latency of the answer requests
-and of all requests. Uses only httpx (already a dependency) and asyncio.
-"""
+"""N simulated clients each run one whole interview at the same time."""
 from __future__ import annotations
 
 import argparse
@@ -35,7 +10,7 @@ import time
 
 import httpx
 
-# (free text the note reader must read, the exact value a client types when asked to enter it directly)
+# (free text for the note reader, exact value to send after a fallback)
 ANSWERS = [("I'm not married and live by myself", "single"), ("yes, I tutor on weekends", "yes"),
            ("around a thousand dollars", "1000")]
 
@@ -88,7 +63,7 @@ async def one_client(base: str, result: Result, invite_code: str | None, timeout
                 return
             output = answered.json()["output"]
             if output.get("type") == "error":
-                # 200, but the note reader was skipped (e.g. no free model slot): like a client, type the exact value
+                # fallback: send the exact value, as a client would
                 result.fallbacks += 1
                 answered = await timed(result, "answer",
                                        http.post(f"/api/v1/interviews/{iid}/answer", json={"answer": exact}))

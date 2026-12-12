@@ -1,9 +1,4 @@
-"""
-check_connection.py: can we reach the database, and is pgvector ready?
-
-Usage (from the tax-agent folder)
-  python -m src.db.check_connection
-"""
+"""Can we reach the database, and is pgvector ready?"""
 import psycopg
 
 from src.db.connection import get_conn
