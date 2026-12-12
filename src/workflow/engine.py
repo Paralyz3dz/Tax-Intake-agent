@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 from pathlib import Path
 
@@ -39,6 +40,9 @@ YES = {"yes", "y", "true", "1", "是", "有", "对"}
 NO = {"no", "n", "false", "0", "否", "没有", "无", "不是"}
 NONE_WORDS = {"none", "no", "n/a", "无", "没有"}
 UNSURE = {"not sure", "i don't know", "unsure", "don't know", "不确定", "不知道", "不清楚"}
+# Largest amount a money answer may hold. Far above any volunteer-clinic client; anything bigger is a typo or
+# an attack. Also keeps inf / nan out of the state, which JSON cannot hold.
+MAX_MONEY = 100_000_000
 
 
 def load_scenario(scenario: str) -> tuple[dict, list[dict]]:
@@ -246,7 +250,7 @@ def parse_value(fact: dict, text: str):
     """Answer text -> the fact's type, or ValueError telling the assistant what to enter. No model.
 
         bool   yes / no (also y, true, 1, 是, 有, 没有 ...)  -> True / False
-        money  "$12,000", "99.5"; negative rejected       -> int or float
+        money  "$12,000", "99.5"; negative, inf, nan and over MAX_MONEY rejected -> int or float
         enum   one of options; "Head of household" ok     -> "head_of_household"
         list   comma-separated, or "none"                 -> list of str
     """
@@ -267,8 +271,12 @@ def parse_value(fact: dict, text: str):
             amount = float(cleaned)
         except ValueError:
             raise ValueError(f"{fact['name']}: please enter an amount such as 12000 (got {raw!r})") from None
+        if not math.isfinite(amount):
+            raise ValueError(f"{fact['name']}: please enter an amount such as 12000 (got {raw!r})")
         if amount < 0:
             raise ValueError(f"{fact['name']}: amount cannot be negative")
+        if amount > MAX_MONEY:
+            raise ValueError(f"{fact['name']}: amount over ${MAX_MONEY:,} looks wrong; please check it")
         return int(amount) if amount.is_integer() else round(amount, 2)
 
     if kind == "enum":

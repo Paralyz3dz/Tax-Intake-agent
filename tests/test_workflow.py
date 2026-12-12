@@ -69,6 +69,19 @@ def test_review_collects_docs_without_duplicates():
     assert state.missing_docs == ["1099-NEC", "1099-K", "income records"]
 
 
+@pytest.mark.parametrize("text", ["inf", "Infinity", "nan", "NaN", "1e400", "100000001", "1e15"])
+def test_money_rejects_values_json_cannot_hold_or_no_client_has(text):
+    """inf / nan used to be saved and then made the interview return 500 on every read."""
+    from src.workflow.engine import parse_value
+    with pytest.raises(ValueError):
+        parse_value({"name": "side_income", "type": "money"}, text)
+
+
+def test_money_accepts_up_to_the_limit():
+    from src.workflow.engine import MAX_MONEY, parse_value
+    assert parse_value({"name": "x", "type": "money"}, "$100,000,000") == MAX_MONEY == 100_000_000
+
+
 def test_parse_value_by_type():
     """parse_value converts bool / money / enum / list answers and rejects invalid ones."""
     from src.workflow.engine import parse_value
