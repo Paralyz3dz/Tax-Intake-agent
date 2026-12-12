@@ -14,3 +14,6 @@ data/processed/*
 
 # MCP server interview summaries
 interview_summaries/
+
+# Demo videos
+recordings/
