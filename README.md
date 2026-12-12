@@ -1,251 +1,169 @@
-# Tax Agent MVP
+# Tax Agent
 
-A digital clone of a tax preparer, used by an assistant: it guides the client interview
-(what to ask next and why), explains options in plain language with IRS / California FTB
-citations, flags cases that need the preparer, and writes a summary for the preparer to approve.
-It does not file returns or give final tax advice. Only public data and fictional cases.
+Tax Agent guides an assistant through a tax interview and sends the completed record to a preparer for review. It covers federal intake and California topics for tax year 2025, plus a shorter Form 8843 interview for international students.
 
-Scope: California residents (federal base layer + California differences). The preparer's
-know-how is written as **playbooks** (JSON); a hand-written **workflow engine** runs them,
-decides the next question in code, and calls retrieval and the LLM only at fixed steps.
+**Use fictional data only.** This educational prototype does not file returns or provide final tax advice. A preparer must verify the answers, flags and sources.
 
-## Folders
-| Folder | What goes here |
-|---|---|
-| `config/` | Settings (models, thresholds, paths) |
-| `data/raw/irs/` | IRS PDFs: Pub 17 (2025), Pub 5101, Form 13614-C |
-| `data/raw/ats/` | IRS MeF ATS test scenarios (fictional taxpayers) |
-| `data/processed/` | Parsed text chunks, embeddings exports |
-| `data/synthetic/` | Fictional client profiles we write |
-| `playbooks/<scenario>/` | Interview playbooks: `scenario.json` (facts, ask_when, escalation rules) + `questions.json` |
-| `src/ingest/` | PDF parsing and chunking |
-| `src/rag/` | Embedding, vector search, reranking |
-| `src/workflow/` | Interview workflow engine: `engine.py`, `state.py`, `conditions.py` |
-| `src/llm/` | LLM adapter (`client.py`, the only provider call) and note reader (`normalize.py`) |
-| `src/app/` | FastAPI backend (`api.py`), interview service (`interviews.py`), interview, preparer and Form 8843 pages (`static/`) |
-| `eval/` | Test cases, TurboTax comparison, metrics |
-| `models/` | Fine-tuned embedding model (not committed) |
-| `logs/` | Run logs (not committed) |
+[Local installation](#local-installation) · [Sample interview](#sample-interview) · [AI and live retrieval](#ai-and-live-retrieval) · [Troubleshooting](#troubleshooting)
 
-## Workflow
-1. The assistant picks a client scenario (playbook) and starts the interview
-2. The engine chooses the next question in code: the first required, unknown fact whose
-   `ask_when` conditions hold (follow-ups appear only after the answer that unlocks them)
-3. The guide shows the question, why to ask it, documents to request, and passages
-   retrieved from IRS / FTB documents (RAG)
-4. The assistant records the answer: quick buttons, an exact value, or a free-text note.
-   Rules parse it first; only if that fails does the LLM propose a value, which the same
-   rules validate before it is saved
-5. After every answer: escalation rules raise flags for the preparer; required documents
-   are collected
-6. When nothing is left to ask: a summary for the preparer (facts, flags, documents,
-   citations actually retrieved, references still to verify)
-7. On the web, the assistant selects **Submit to preparer** to send the summary for review
-8. The preparer approves it or returns it with a note
+## Local installation
 
-## Quick start
+The local demo supports guided interviews, prebuilt IRS and California FTB passages, interview history, PDF exports and preparer review. It runs with SQLite and needs no API key, PostgreSQL server or Ollama installation.
 
-### Setup
+### 1. Get the project
 
-```powershell
-python -m venv .venv
-.venv\Scripts\Activate.ps1            # macOS/Linux: source .venv/bin/activate
-pip install -r requirements.txt
-copy .env.example .env                 # then fill in your own keys (never commit .env)
+Use Python 3.13 with pip and venv, a web browser and Git if cloning. The Docker image uses Python 3.12. If you downloaded a ZIP, extract it and open a terminal in the directory containing `requirements-server.txt`. Otherwise run the following commands.
 
-python src/rag/chunk_pub17.py          # Pub 17 -> data/processed/pub17_2025_chunks.json + _tables.json
-python tests/test_tables.py            # table tests, should print 11/11 passed
-python src/rag/tables.py --pages 9 101 # inspect the tables on single pages
-python -m src.agent                  # start the basic LangChain conversation agent
+```sh
+git clone https://github.com/Paralyz3dz/EE542-Finalproject.git
+cd EE542-Finalproject
 ```
 
-The agent uses OpenAI through LangChain and keeps the conversation history in
-memory for the current run. Its `search_tax_documents` tool uses local Ollama
-query embeddings and read-only HNSW + BM25 hybrid retrieval. HNSW uses
-PostgreSQL/pgvector cosine search, filtered by tax year and embedding model.
-BM25 searches the configured tax year's `embed_text` corpus in memory.
-Each route returns up to 5 candidates; equal-weight reciprocal rank fusion
-(RRF) deduplicates by chunk ID and returns the final top 5. The RRF constant
-is 60 (`rrf_constant` in `config/settings.json`), following the
-[original RRF method](https://plg.uwaterloo.ca/~gvcormac/cormacksigir09-rrf.pdf).
-BM25 uses lowercase word/number tokens, including IRS form numbers, with no
-stemming or translation. Chunks with no matching query tokens are excluded.
-Set `OPENAI_API_KEY` in `.env`; `OPENAI_MODEL` and
-`OPENAI_TEMPERATURE` are optional.
+### 2. Install the web service
 
-Retrieval also needs `DATABASE_URL`, a running Ollama instance, and these settings
-(defaults shown):
+Create a fresh virtual environment on your machine. Run all commands from the repository root. The examples use the virtual environment's interpreter directly, so activation is optional.
+
+**Windows PowerShell**
+
+```powershell
+py -3.13 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-server.txt
+```
+
+**macOS or Linux**
+
+```sh
+python3.13 -m venv .venv
+.venv/bin/python -m pip install -r requirements-server.txt
+```
+
+`requirements-server.txt` covers the web service and MCP server. The broader `requirements.txt` includes offline processing and model development tools.
+
+### 3. Configure the demo
+
+In a fresh checkout, create a plain text file named `.env` beside `README.md` with these three lines.
 
 ```dotenv
+TAX_AGENT_MODE=local
+TAX_AGENT_RETRIEVAL=off
+TAX_AGENT_LLM=off
+```
+
+If you already have a configured `.env`, preserve it and use a separate checkout for the demo. Start with a shell that has no exported provider credentials or database settings. Shell variables take precedence over `.env`. Keep secrets out of Git.
+
+### 4. Start and verify the server
+
+**Windows PowerShell**
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn src.app.api:app --host 127.0.0.1 --port 8000
+```
+
+**macOS or Linux**
+
+```sh
+.venv/bin/python -m uvicorn src.app.api:app --host 127.0.0.1 --port 8000
+```
+
+Keep the terminal open. Visit [the health endpoint](http://127.0.0.1:8000/healthz). With the bundled evidence and the demo configuration, expect this response.
+
+```json
+{"status":"ok","mode":"local","llm":false,"llm_provider":"openai","chat":false,"guide_passages":154}
+```
+
+A **Chat agent unavailable** warning is expected without a provider. The interview and review pages still work. Open [the interview](http://127.0.0.1:8000/interview) to begin. Press **Ctrl+C** in the terminal to stop the server.
+
+Local mode skips sign-in. Keep it on `127.0.0.1`. The preparer page can see all interviews stored on this instance.
+
+## Sample interview
+
+This six-answer example follows a fictional F-1 student's case through review. Open [Interview](http://127.0.0.1:8000/interview), select **International student: Form 8843** and choose **Start interview**.
+
+| Question topic | Answer |
+| --- | --- |
+| U.S. citizen for the full year | No |
+| Green card held during 2025 | No |
+| Student visa | F visa |
+| Followed visa requirements | Yes |
+| More than five calendar years as a student, teacher or trainee | No |
+| Took steps toward a green card in 2025 | No |
+
+1. Review the summary and select **Download summary PDF**. For this case, **Draft Form 8843** opens a separate form with a review checklist. Drafting the form is optional.
+2. Select **Submit to preparer** and add an optional note. A completed interview stays under **In progress** until submission.
+3. Open [Preparer](http://127.0.0.1:8000/preparer) in a second tab. Choose **Waiting for review** and open the submitted record.
+4. Inspect the answers, flags and sources. Select **Download review PDF**, then **Approve**. Confirm that the record appears under **Approved**. To request corrections instead, choose **Return to assistant** and enter a note.
+
+### Full tax intake
+
+Choose **Full tax intake**, optionally prioritize topics and start the interview. Use quick answers or enter the requested value. The playbook selects follow-up questions from previous answers and flags cases for review. Check the requested documents and supporting passages as you proceed. Submit the completed summary using the same review steps.
+
+Use **Interview history** to reopen, rename or delete interviews. Local history follows a browser cookie, so use the same browser profile and hostname. SQLite stores records in `logs/interviews.sqlite3` across restarts. Set `TAX_AGENT_INTERVIEW_DB_PATH` for another file or `TAX_AGENT_INTERVIEW_DATABASE_URL` for a PostgreSQL interview store. The latter needs permission to create tables and indexes.
+
+## AI and live retrieval
+
+| Capability | Required services |
+| --- | --- |
+| Guided interview, bundled passages, review and PDFs | Local web service |
+| Free-text answer interpretation and document extraction | Configured language model |
+| Live passage search | PostgreSQL with pgvector and a populated corpus, plus Ollama |
+| In-interview tax questions and chat with live sources | Configured language model and live search |
+
+### Configure the services
+
+Use [.env.example](.env.example) as a reference. Edit the existing entries in `.env` and replace the sample credentials. Restart Uvicorn after changes. The example uses OpenAI. For another OpenAI-compatible provider, set `LLM_BASE_URL` and choose a model it serves. `LLM_EXTRACT_MODEL` can override the document reader.
+
+```dotenv
+TAX_AGENT_MODE=local
+TAX_AGENT_LLM=on
+LLM_API_KEY=your-provider-key
+LLM_MODEL=gpt-4o-mini
+TAX_AGENT_RETRIEVAL=on
+DATABASE_URL=postgresql://user:password@localhost:5432/taxagent
 OLLAMA_BASE_URL=http://localhost:11434
 OLLAMA_EMBEDDING_MODEL=qwen3-embedding:0.6b
 EMBEDDING_MODEL=Qwen/Qwen3-Embedding-0.6B
 ```
 
-`EMBEDDING_MODEL` is the label stored in `chunks.embedding_model`;
-`OLLAMA_EMBEDDING_MODEL` is the local Ollama model tag. The document and query
-vectors must come from the same embedding model and use 1024 dimensions.
-Queries use Qwen's `Instruct: ...\nQuery: ...` format. Document vectors should
-be generated from the existing `embed_text` field without a query instruction.
-See the [Qwen model card](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B)
-and [Ollama embedding API](https://docs.ollama.com/api/embed).
+`DATABASE_URL` points to the **knowledge base**. Interview records can continue using SQLite. For model-assisted intake without live search, leave `TAX_AGENT_RETRIEVAL=off`. The bundled guide passages remain available.
 
-Retrieval fuses the vector and BM25 rankings, then uses the configured OpenAI
-model to rank the ten fused candidates together and return the top five.
-The model receives the retrieval query and official passages. Guided interviews
-also send the question and purpose from the playbook. Set `OPENAI_API_KEY` to
-enable Listwise ranking. If the model is unavailable or returns an invalid
-ranking, retrieval returns the first five RRF candidates. Set
-`rerank_enabled: false` in `config/settings.json` to always use RRF order.
+Start Ollama and run `ollama pull qwen3-embedding:0.6b`. Document and query vectors must use the same model and 1024 dimensions. [config/settings.json](config/settings.json) selects the `rag_materials_v3` corpus. If your database already contains this corpus and its cosine HNSW index, skip the build.
 
-Generate document vectors locally from a JSON snapshot containing `id` and
-`embed_text` for each chunk:
+### Build a new knowledge base
 
-```powershell
-.\.venv\Scripts\python.exe -m src.rag.embed_chunks data/processed/pub17_2025_embedding_input.json
+The repository includes the original documents and prebuilt interview passages. Live search requires a separate database import. The following commands use `python` from the activated virtual environment. Activate it with `.\.venv\Scripts\Activate.ps1` in PowerShell or `source .venv/bin/activate` in Bash.
+
+1. Create a dedicated PostgreSQL database with pgvector available. Connect to that database and run [src/db/schema.sql](src/db/schema.sql) with permission to enable `vector` and create tables. The loader uses `public.chunks` and `public.tax_tables` as templates.
+2. Confirm `DATABASE_URL` points to the intended database. The final command below creates versioned tables and indexes and refuses existing targets. The embedding step checks the Ollama model digest against the recorded baseline.
+3. Run the [23-source processing pipeline](docs/knowledge-base-processing.md) from the repository root.
+
+```sh
+python -m pip install pymupdf==2.1 beautifulsoup4 pdfplumber
+python -m src.rag.materials --out data/processed/materials-v3
+python -m eval.check_materials --input data/processed/materials-v3 --out data/processed/materials-v3-audit
+python -m src.rag.embed_materials --env-file .env --input data/processed/materials-v3
+python -m src.db.load_materials --env-file .env --input data/processed/materials-v3 --corpus rag_materials_v3
 ```
 
-This command calls only local Ollama and saves
-`data/processed/embeddings_qwen3-0.6b.jsonl`; it does not connect to the database.
-The export includes text hashes and model labels, and is compatible with the
-existing vector loader. Interrupted runs resume from a `.jsonl.partial` file
-after checking the snapshot and model labels still match. An existing completed
-export is never overwritten.
+### Verify and use live search
 
-The database must already contain populated embeddings with the matching label
-and a valid HNSW index on `chunks.embedding` using `vector_cosine_ops`. The
-existing `src.db.load_embeddings` command imports precomputed vectors and
-creates that index. Retrieval checks these prerequisites and never writes to
-the database. It disables sequential scans for its transaction to favor the
-vector index; [pgvector documents this planner setting](https://github.com/pgvector/pgvector#why-isnt-a-query-using-an-index).
-
-Inspect retrieval directly before using the agent:
-
-```powershell
-.\.venv\Scripts\python.exe -m src.rag.retriever "Who must file a federal income tax return?"
-.\.venv\Scripts\python.exe -m src.agent
+```sh
+python -m src.rag.retriever "Who must file a federal income tax return?"
 ```
 
-Results include each chunk's ID, stored citation, text, and RRF fusion `score`.
-`vector_score` is cosine similarity, `bm25_score` is the keyword score;
-`vector_rank` and `bm25_rank` show each route's rank (null if absent).
-These scores are not confidence probabilities. The agent is instructed to cite
-the returned sources and say when the passages do not support an answer.
+Check for passages with citations and chunk IDs. Retrieval combines HNSW vector search and BM25 keyword search using reciprocal rank fusion. Listwise reranking selects up to five passages. If reranking fails, the fused order supplies the results. Ranking scores are relative, not confidence probabilities.
 
-## Deploying
+- **Ask a question** in the interview reply box. Check the cited passages or the message explaining that evidence is insufficient. Prebuilt guide passages alone do not verify live search.
+- **Upload fictional documents** using **+** beside the reply box. Select up to ten files, each up to 10 MB. Supported formats include text-based PDF, PNG, JPEG and UTF-8 text. Use the configured tax year. Extraction starts on selection and can send text or images to the provider. Choose **Send** to apply the results. Manual answers take priority.
+- **Run the CLI** with `python -m src.agent`. The web interface integrates tax questions into the interview. A separate chat client can call `POST /api/v1/chat` with `{"message":"Who must file?","session_id":null}` and reuse the returned session ID.
+The interview database stores chat sessions in `chat_sessions` across restarts and workers. Sessions expire after 24 hours of inactivity. On HTTP 404, start a new session with `session_id: null`. Concurrent messages to one session can trigger a retry against the updated conversation. A second collision returns HTTP 409.
 
-To run the service as a public website (sign-in with invite codes and preparer accounts,
-daily model-call caps, HTTPS, Docker), see [docs/deploy.md](docs/deploy.md). The model
-provider is configurable (`LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`): OpenAI, any
-OpenAI-compatible service, or a local model.
+Staged answers are stored for 24 hours as JSON files in `staged` beside the SQLite file (`/data/staged` in Docker). Set `TAX_AGENT_STAGING_DIR` to change the directory. Deleting an interview removes its staged answers. Interview history includes filenames and applied answers. The service does not retain the original uploads.
 
-## Chat API
+See [model providers and data sharing](docs/llm-providers.md) for Ollama, vLLM and other compatible servers. Use `scripts/compare_models.py` to compare two configurations on replay cases.
 
-With the same `.env`, PostgreSQL embeddings, and running Ollama instance used by
-the CLI agent, start the backend from the repository root:
+## Interview API
 
-```powershell
-python -m uvicorn src.app.api:app --host 127.0.0.1 --port 8000
-```
-
-There is no separate chat page: http://127.0.0.1:8000 opens the interview, where tax
-questions are answered in place. The chat agent remains available as an API.
-
-`POST /api/v1/chat` accepts `{"message": "Your question", "session_id": null}` and
-returns `{"session_id": "...", "answer": "..."}`. Send the returned session ID
-with subsequent messages to preserve conversation context, including tool results.
-
-Conversations are saved in the interview database (table `chat_sessions`), so they survive a
-restart and every worker process sees them. A session unused for 24 hours is deleted.
-An expired session returns HTTP 404; start a new session (`session_id: null`). If two messages to
-one session are answered at the same moment by different workers, the later one is answered again on
-the updated conversation, or gets HTTP 409 if that also collides.
-
-Run the API tests without calling OpenAI, Ollama, or PostgreSQL:
-
-```powershell
-python -m unittest discover -s tests -p test_chat_api.py
-```
-
-## Guided interview
-
-Ask tax questions directly in the interview reply box. The assistant searches official
-passages and uses up to two follow-up searches when the first results leave evidence gaps.
-It cites the passages it used or reports that the evidence is insufficient. See the
-[paired evaluation](eval/README.md#guided-interview-agentic-rag-comparison) for the comparison
-with single-pass retrieval.
-
-After starting an interview, select **+** beside the answer box to attach up to ten
-text-based PDFs, PNG images, JPG/JPEG images, or UTF-8 text files (10 MB each).
-Extraction begins when you select the files. While the files are processed, you can
-type a reply or remove attachments from the draft. Select **Send** with or without
-a reply to apply the remaining attachments. Attachments sent with a tax question
-are also applied in that turn. The interview skips questions answered by
-the submitted files and gives manually entered answers priority. Sent files appear in
-the conversation and reopen with the saved interview.
-Documents must show the tax year configured in `config/settings.json`. Upload
-scanned pages as PNG or JPG images, or add a selectable text layer to the PDF.
-
-This prototype is intended for fictional or redacted documents. Extraction uses the
-existing OpenAI configuration (`OPENAI_API_KEY` and `TAX_AGENT_LLM`) and sends document
-text or prepared images to the model. Uploaded originals and full document content are not kept in interview
-state. Staged answers (not the files) are kept for 24 hours as small JSON files in a `staged` folder
-next to the SQLite file (`/data/staged` in Docker; `TAX_AGENT_STAGING_DIR` to move it), and are
-removed when the interview is deleted. Answers
-used in an interview and their source filenames appear in the interview history.
-
-Start the server as above (`python -m uvicorn src.app.api:app --reload`) and open
-http://127.0.0.1:8000/interview (http://127.0.0.1:8000 opens it too). Under **Interview type**, keep
-**Full tax intake** and choose any priority topics, or choose **International student: Form 8843** to ask
-only the six questions Form 8843 needs (`playbooks/student_8843/`). Then select **Start interview**.
-Use the **Interview history** icon on the setup or conversation page to reopen a saved
-interview. Use the pencil to rename an entry or the trash icon to delete it after confirmation.
-Completed web interviews appear under **In progress** until the assistant selects **Submit to preparer**.
-An optional note is saved with the submission and shown in the preparer's review detail.
-On the assistant page, **Download summary PDF** exports the interview ID, its start time in UTC,
-its title if set, and the collected data as field names and values.
-On the preparer page, **Download review PDF** exports the saved review as it stands, including
-interview details, questions and answers, follow-up items, sources, uploaded filenames, and the interview record.
-
-The application uses an HTTP-only browser cookie to scope interview history to the
-same browser profile and server hostname. Users sharing a browser profile also share
-its interview history. Local development saves interviews to `logs/interviews.sqlite3`
-by default. Set `TAX_AGENT_INTERVIEW_DB_PATH` for a different SQLite location or
-`TAX_AGENT_INTERVIEW_DATABASE_URL` to use PostgreSQL. The configured role needs permission to create and manage the
-interview table and index.
-
-| Page | Who | What |
-|---|---|---|
-| http://127.0.0.1:8000/interview | assistant | One intake for every client: optional topics to ask first and a background note, then one question at a time with why it is asked, documents to request and official passages; summary at the end |
-| http://127.0.0.1:8000/form-8843?interview=<id> | student | Opened from **Draft Form 8843** in the summary of an F, J or M student: Form 8843 draft from the interview plus details the student types (not saved, never sent to a model); review PDF with a checklist, then the final pages to sign and mail |
-| http://127.0.0.1:8000/preparer | preparer | Interviews from the web page and from MCP, by status; summary, interview record, approve / return |
-
-The intake is Form 13614-C plus topic modules opened by the answers (`playbooks/modules/`):
-`side_gig`, `family`, `retiree`, `rental`, `student` (Pub 970, Pub 4012 Tabs J and L, Form 8843).
-6 modules, 122 questions, 56 escalation rules, all **draft** (no preparer sign-off yet; see `docs/validation.md`).
-
-Interviews started from your own AI assistant (MCP server) are saved in the same interview store under
-the owner `mcp-assistant`, so the preparer reviews both on `/preparer`. Fictional cases only.
-
-Use your own AI assistant instead of our API key: `docs/mcp.md` (ChatGPT desktop app, Claude Desktop,
-Gemini CLI, Cherry Studio).
-
-Settings in `.env` (see `.env.example` and `docs/architecture.md`). To use Ollama, vLLM or another
-OpenAI-compatible server instead of OpenAI, and to see what each feature sends to the model, read
-`docs/llm-providers.md`; `scripts/compare_models.py` compares two configurations on the replay cases.
-
-```dotenv
-OPENAI_API_KEY=            # Listwise ranking, model note reader and chat agent
-TAX_AGENT_RETRIEVAL=on     # off = no DB / Ollama needed; questions show no official text
-TAX_AGENT_LLM=on           # off = exact answers only
-TAX_AGENT_INTERVIEW_DB_PATH=        # optional: SQLite file (default logs/interviews.sqlite3)
-TAX_AGENT_INTERVIEW_DATABASE_URL=   # optional: PostgreSQL for interviews
-```
-
-Interview API (version 1.0.0). The full reference, with request and response examples, is at
-http://127.0.0.1:8000/docs (`/openapi.json` for the schema). With `TAX_AGENT_MODE=public`, both answer 404
-unless a preparer is signed in. Every path below also works without `/v1` (`/api/interviews`, ...), so
-older pages and scripts keep working; new code should use `/api/v1`.
+Use `/api/v1` for new integrations. The unversioned `/api` routes remain available for older clients. The [API reference](http://127.0.0.1:8000/docs) and [OpenAPI schema](http://127.0.0.1:8000/openapi.json) return HTTP 404 in public mode unless a preparer is signed in.
 
 | Method | Path | Body | Returns |
 |---|---|---|---|
@@ -267,41 +185,35 @@ older pages and scripts keep working; new code should use `/api/v1`.
 | GET | `/api/v1/preparer/interviews/{id}/export.json` | | the interview as structured JSON (format: `docs/export.schema.json`); no uploaded file contents or Form 8843 details |
 | DELETE | `/api/v1/preparer/interviews/{id}` | | delete any interview and its staged uploads; each deletion writes an audit log line (id, who, when) |
 
-Tests (no OpenAI, Ollama or PostgreSQL needed):
+## Verification and troubleshooting
 
-```powershell
-python -m pytest tests -q
+With the virtual environment activated, check the bundled evidence and run the interview API tests. The tests substitute external services. The current evidence file covers 154 of 154 questions.
+
+```sh
+python -m src.workflow.guide_evidence check
+python -m unittest discover -s tests -p test_interview_api.py
 ```
 
-More: `docs/architecture.md` (structure and roadmap), `docs/validation.md` (how the playbook is checked),
-`docs/knowledge-base.md` (documents and chunk format for RAG), `docs/demo.md` (final demo script).
+| Symptom | What to check |
+| --- | --- |
+| Python executable missing after moving the project | Create a fresh environment with an installed Python 3.13 interpreter. Use a different environment directory if the old one is still needed. |
+| Port 8000 is occupied | Start with `--port 8001` and update the browser URLs accordingly. |
+| Chat returns HTTP 503 | Expected in the demo. For AI mode, check the provider settings and restart the server. |
+| Guide passages are missing | Check `data/processed/guide_evidence.json` and run the evidence check above. |
+| Live search fails | Check Ollama, the model tag, the selected database, the corpus version and the HNSW index. Run the retriever directly to isolate failures. |
+| Interview missing from review queue | Submit the summary and check **Waiting for review** on the same server. |
 
-## Status
-| Part | State |
-|---|---|
-| Pub 17 parsing + chunking (`src/rag/chunk_pub17.py`) | done: 820 chunks, 14 chapters, TIP/CAUTION, citations |
-| Table extraction (`src/rag/tables.py`) | done: 20 tables, IF/AND/THEN rows as sentences, raw rows saved for code |
-| HNSW + BM25 hybrid retrieval | implemented: RRF fusion, final top-k 5; 200-case baseline completed, RRF Recall@5 87.00% (annotated chunk IDs) |
-| Retrieval reranking | Listwise is the default; the supplied 122-question comparison reports pooled Recall@5 of 83.10% and Context Precision@5 of 94.51%. See the [evaluation comparison](docs/knowledge-base.md#retrieval-evaluation-comparison) for baselines and limitations. |
-| Chat API + FastAPI | implemented: in-memory conversations; no separate chat page |
-| Workflow engine (`src/workflow/`) | implemented: modular intake, priority topics, trigger words, escalations, reminders, summary |
-| Interview store (`src/db/interview_store.py`) | implemented: per-browser history; MCP interviews under owner `mcp-assistant`; the preparer page reads every owner |
-| Preparer review (`/preparer`) | implemented: list by status from both channels, summary, record, approve / return |
-| MCP server (`src/mcp_server/`) | implemented: user's own AI drives the interview, engine validates every answer |
-| Playbooks | 6 modules, 122 questions; checked against 13614-C, Direct File knockouts, Pub 4012 scope, 9 cases |
-| Interview PDF exports (`src/app/interview_pdf.py`) | concise data summary for assistants and full review report for preparers |
-| Knowledge base | Pub 17 loaded; 22 documents to add (`docs/knowledge-base.md`) |
-| Practitioner input | written feedback + interview with a Big Four tax advisor (business tax) done; USC VITA interview planned |
+## Project reference
 
-## Next
-- 11/30 – 12/1: final demo (`docs/demo.md`)
-- Before any real use: login and roles, encryption and retention, MCP authentication, deployment, CI (`docs/architecture.md`)
+| Location | Purpose |
+| --- | --- |
+| [src/app](src/app) | FastAPI endpoints, web pages, access control and PDF exports |
+| [playbooks](playbooks) and [src/workflow](src/workflow) | Interview questions, conditional logic, escalation rules and summaries |
+| [src/llm](src/llm) | Provider calls and answer normalization |
+| [src/rag](src/rag) and [src/db](src/db) | Document processing, retrieval, corpus loading and interview storage |
+| [config](config) and [data/raw](data/raw) | Settings, source inventory and official documents |
+| [tests](tests) and [eval](eval) | Automated checks, evaluation scripts and recorded results |
 
-## Rules
-- Never use real client data (IRC 7216). Fictional cases only.
-- All numbers come from code or IRS / FTB documents, never from the model.
-- The next question is decided by code from the playbook; the model may only propose values
-  that code validates.
-- Only cite passages that retrieval actually returned; playbook references are "to verify".
-- Keys live in `.env`, which is never committed. Interview recordings and transcripts are
-  never committed.
+Explore the [interactive API documentation](http://127.0.0.1:8000/docs) while the server is running. For public deployment, follow the [Docker and HTTPS guide](docs/deploy.md) to configure sign-in, preparer accounts, invite codes and model-call limits. See the [MCP setup guide](docs/mcp.md) to run interviews from an external assistant.
+
+See the [testing guide](docs/testing.md) for CI and browser tests. Further reading includes the [system architecture](docs/architecture.md), [playbook validation](docs/validation.md), [knowledge base and retrieval comparisons](docs/knowledge-base.md), [evaluation results](eval/README.md) and [demo script](docs/demo.md).
